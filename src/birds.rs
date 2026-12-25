@@ -2,7 +2,7 @@
 //! Tarayıcı motoru ya da ekran kartı kullanmaz; yalnızca kare değişince çizer.
 
 use crate::{
-    data::{self, Data, Who},
+    data::{self, tr, Data, Who},
     win::*,
 };
 use std::{
@@ -521,16 +521,16 @@ impl Core {
                         t.stage = 3;
                     }
                 });
-                Some((who, "Güzel. Bitince bana tıkla, işaretleyelim.".to_string()))
+                Some((who, tr("Güzel. Bitince bana tıkla, işaretleyelim.", "Good. Click me when it is done and we will tick it off.").to_string()))
             }
             Act::Done(id) => {
                 self.save(|d| d.set_done(id, true, now));
-                Some((who, "Bitti olarak yazdım.".to_string()))
+                Some((who, tr("Bitti olarak yazdım.", "I marked it as done.").to_string()))
             }
             Act::Snooze(id) => {
                 self.save(|d| d.snooze(id, now));
                 let n = self.data.tasks.iter().find(|t| t.id == id).map_or(0, |t| t.postponed);
-                Some(if n >= 3 { (1, format!("Not ettim. Bu {n}. erteleme.")) } else { (0, "Peki, 10 dakika sonra gelirim.".to_string()) })
+                Some(if n >= 3 { (1, if data::en() { format!("Noted. You have put this off {n} times.") } else { format!("Not ettim. Bu {n}. erteleme.") }) } else { (0, tr("Peki, 10 dakika sonra gelirim.", "All right, I will be back in 10 minutes.").to_string()) })
             }
             Act::Close => None,
         };
@@ -548,7 +548,11 @@ impl Core {
     fn reload(&mut self) {
         let Ok(d) = data::load() else { return };
         let size = self.data.settings.size != d.settings.size;
+        let lang = self.data.settings.lang != d.settings.lang;
         self.data = d;
+        if lang {
+            self.tray(NIM_MODIFY);
+        }
         if size {
             self.sprites = Sprites::new(bird_scale(self.data.settings.size, self.dpi));
             for b in &mut self.birds {
@@ -619,14 +623,14 @@ impl Core {
             let m = CreatePopupMenu();
             let focus = self.data.focus_active(data::now());
             for (id, t) in [
-                (1, "Arayüzü aç"),
-                (2, if focus { "Odaklanmayı bitir" } else { "25 dakika odaklan" }),
-                (3, "Uçsunlar"),
+                (1, tr("Arayüzü aç", "Open the app")),
+                (2, if focus { tr("Odaklanmayı bitir", "End focus") } else { tr("25 dakika odaklan", "Focus for 25 minutes") }),
+                (3, tr("Uçsunlar", "Let them fly")),
             ] {
                 AppendMenuW(m, MF_STRING, id, wide(t).as_ptr());
             }
             AppendMenuW(m, MF_SEPARATOR, 0, null());
-            AppendMenuW(m, MF_STRING, 4, wide("Kuzgunları kapat").as_ptr());
+            AppendMenuW(m, MF_STRING, 4, wide(tr("Kuzgunları kapat", "Quit")).as_ptr());
             let mut p = POINT { x: 0, y: 0 };
             GetCursorPos(&mut p);
             SetForegroundWindow(self.main);
@@ -655,7 +659,7 @@ impl Core {
             n.uCallbackMessage = MSG_TRAY;
             let s = GetSystemMetrics(SM_CXSMICON);
             n.hIcon = LoadImageW(instance(), 1 as _, IMAGE_ICON, s, s, 0) as _;
-            for (d, c) in n.szTip.iter_mut().zip(wide("Huginn ve Muninn")) {
+            for (d, c) in n.szTip.iter_mut().zip(wide(tr("Huginn ve Muninn", "Huginn and Muninn"))) {
                 *d = c;
             }
             Shell_NotifyIconW(msg, &n);
@@ -890,7 +894,7 @@ impl Core {
             }
             if finished {
                 self.caw(0);
-                self.say(0, "Süre doldu. Biraz ara ver.".into(), vec![], 8, Pose::Talk);
+                self.say(0, tr("Süre doldu. Biraz ara ver.", "Time is up. Take a short break.").into(), vec![], 8, Pose::Talk);
             }
         }
         if self.focusing {
@@ -921,7 +925,7 @@ impl Core {
         if let Some((id, who)) = self.data.next_alert(t) {
             self.save(|d| d.mark_alert(id, who, t));
             let Some(task) = self.data.tasks.iter().find(|x| x.id == id).cloned() else { return };
-            let buttons = vec![("Başladım", Act::Started(id)), ("Bitti", Act::Done(id)), ("10 dk ertele", Act::Snooze(id))];
+            let buttons = vec![(tr("Başladım", "On it"), Act::Started(id)), (tr("Bitti", "Done"), Act::Done(id)), (tr("10 dk ertele", "Snooze 10 min"), Act::Snooze(id))];
             let i = who as usize;
             let (text, secs) = match who {
                 Who::Huginn => (data::huginn_text(&task), data::NUDGE_AFTER_MIN as u64 * 60),
@@ -943,7 +947,7 @@ impl Core {
             if self.start.elapsed().as_secs() > 8 {
                 self.caw(i);
             }
-            self.say(i, data::INTRO[i].into(), vec![("Memnun oldum", Act::Close)], 60, [Pose::Talk, Pose::Scroll][i]);
+            self.say(i, data::intro(i).into(), vec![(tr("Memnun oldum", "Nice to meet you"), Act::Close)], 60, [Pose::Talk, Pose::Scroll][i]);
         } else if now >= self.greet_at && idle < 60 && self.data.last_greet != Some(t.date()) {
             self.save(|d| d.last_greet = Some(t.date()));
             if let Some(g) = self.data.greeting(t.date()) {
@@ -1211,10 +1215,11 @@ mod tests {
     /// Balonu ekrana çıkarmadan çizer; `HUGINN_RESIM` verilirse resmini kaydeder.
     #[test]
     fn balon_cizimi() {
-        for bird in 0..2 {
+        for (lang, bird) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            data::set_lang(lang);
             let mut l = Layer::new(90 + bird as isize);
-            let buttons = vec![("Başladım", Act::Close), ("Bitti", Act::Close), ("10 dk ertele", Act::Close)];
-            let text = data::INTRO[bird].to_string();
+            let buttons = vec![(tr("Başladım", "On it"), Act::Close), (tr("Bitti", "Done"), Act::Close), (tr("10 dk ertele", "Snooze 10 min"), Act::Close)];
+            let text = data::intro(bird).to_string();
             let mut b = Bubble { bird, text, buttons, hits: vec![], until: Instant::now(), size: (0, 0) };
             paint_bubble(&mut l, &mut b, 700, 1.25);
             assert_eq!(b.hits.len(), 3);
@@ -1222,7 +1227,7 @@ mod tests {
             let px: Vec<u8> = l.pixels().iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, (p >> 24) as u8]).collect();
             assert!(px[3] == 0 && px.chunks(4).any(|p| p[3] == 255));
             if let Ok(dir) = std::env::var("HUGINN_RESIM") {
-                let f = std::fs::File::create(format!("{dir}/balon{bird}.png")).unwrap();
+                let f = std::fs::File::create(format!("{dir}/balon{bird}{lang}.png")).unwrap();
                 let mut e = png::Encoder::new(f, b.size.0 as u32, b.size.1 as u32);
                 e.set_color(png::ColorType::Rgba);
                 e.write_header().unwrap().write_image_data(&px).unwrap();

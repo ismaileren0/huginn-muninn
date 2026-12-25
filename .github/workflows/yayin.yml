@@ -1,0 +1,47 @@
+# "v1.2.3" gibi bir etiket gönderilince testleri çalıştırır, exe'yi derler
+# ve Releases sayfasında yayınlar. Test geçmezse hiçbir şey yayınlanmaz.
+name: Yayın
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  yayin:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Etiket ile Cargo.toml sürümü aynı mı
+        shell: bash
+        run: |
+          surum=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "v$surum" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Etiket $GITHUB_REF_NAME, Cargo.toml ise $surum"
+            exit 1
+          fi
+
+      - name: Testler
+        run: cargo test --locked
+
+      - name: Derle
+        run: cargo build --release --locked
+
+      - name: Yayınla
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          exe=target/release/HuginnMuninn.exe
+          {
+            echo "**Türkçe:** \`HuginnMuninn.exe\` dosyasını indirip çift tıkla. Kurulum gerekmez, 64 bit Windows 10 ve 11'de çalışır. Windows uyarı gösterirse: Ek bilgi → Yine de çalıştır."
+            echo
+            echo "**English:** Download \`HuginnMuninn.exe\` and double-click it. Nothing to install, runs on 64-bit Windows 10 and 11. If Windows shows a warning: More info → Run anyway."
+            echo
+            echo "SHA-256: \`$(sha256sum "$exe" | cut -d' ' -f1)\`"
+          } > notlar.md
+          gh release create "$GITHUB_REF_NAME" "$exe" --verify-tag --title "Huginn ve Muninn $GITHUB_REF_NAME" --notes-file notlar.md

@@ -6,6 +6,34 @@ use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::PathBuf};
 
+thread_local! {
+    static LANG: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+/// Seçili dile göre metin. Dil, kayıt dosyası her okunduğunda ayarlardan güncellenir.
+pub fn tr(turkish: &'static str, english: &'static str) -> &'static str {
+    if en() { english } else { turkish }
+}
+pub fn en() -> bool {
+    LANG.get() == 1
+}
+#[cfg(test)]
+pub fn set_lang(l: u8) {
+    LANG.set(l);
+}
+/// Dil hiç seçilmediyse Windows'un diline uyar: Türkçe değilse İngilizce.
+fn system_lang() -> u8 {
+    if cfg!(test) {
+        return 0;
+    }
+    const TURKISH: u16 = 0x1f;
+    let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+    (id & 0x3ff != TURKISH) as u8
+}
+/// Saat yazımı: 14.30 ya da 14:30
+pub fn clock(t: NaiveTime) -> String {
+    t.format(tr("%H.%M", "%H:%M")).to_string()
+}
+
 /// Huginn'den sonra Muninn'in araya girmesi için geçen süre.
 pub const NUDGE_AFTER_MIN: i64 = 3;
 pub const SNOOZE_MIN: i64 = 10;
@@ -57,10 +85,12 @@ pub struct Settings {
     pub size: u8,
     /// 0 az, 1 normal, 2 çok
     pub flights: u8,
+    /// 0 Türkçe, 1 İngilizce
+    pub lang: u8,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { sound: true, volume: 0.6, size: 1, flights: 1 }
+        Self { sound: true, volume: 0.6, size: 1, flights: 1, lang: system_lang() }
     }
 }
 
@@ -173,10 +203,20 @@ impl Data {
         let list = |v: &[&Task]| {
             let mut s = v.iter().take(3).map(|t| t.title.as_str()).collect::<Vec<_>>().join(", ");
             if v.len() > 3 {
-                s += &format!(" ve {} iş daha", v.len() - 3);
+                let n = v.len() - 3;
+                s += &if en() { format!(" and {n} more") } else { format!(" ve {n} iş daha") };
             }
             s
         };
+        if en() {
+            let said = || format!("You said you would do this today: {}.", list(&promised));
+            return match (promised.is_empty(), late.is_empty()) {
+                (true, true) => None,
+                (false, true) => Some(said()),
+                (true, false) => Some(format!("Some things are left from earlier days: {}.", list(&late))),
+                (false, false) => Some(format!("{} {} older {} still waiting too.", said(), late.len(), if late.len() == 1 { "task is" } else { "tasks are" })),
+            };
+        }
         match (promised.is_empty(), late.is_empty()) {
             (true, true) => None,
             (false, true) => Some(format!("Bugün şunları yapacağını söylemiştin: {}.", list(&promised))),
@@ -192,19 +232,36 @@ impl Data {
 }
 
 /// Kuşların ilk gelişte konuşma balonunda söyledikleri.
-pub const INTRO: [&str; 2] = [
+pub fn intro(bird: usize) -> &'static str {
+    [INTRO, INTRO_EN][en() as usize][bird]
+}
+const INTRO_EN: [&str; 2] = [
+    "I am Huginn. My name means thought. Tell me what you will do, and I will flap over when it is time. Click me to open your tasks.",
+    "I am Muninn. My name means memory. I keep your notes and finished work. If you miss Huginn, I will remind you again. Click me to open my archive.",
+];
+const INTRO: [&str; 2] = [
     "Ben Huginn. Adım düşünce demek. Yapacaklarını bana söyle, vakti gelince kanat çırpıp haber veririm. Bana tıklarsan görevlerin açılır.",
     "Ben Muninn. Adım hafıza demek. Notlarını ve bitirdiğin işleri saklarım. Huginn'i duymazsan bir de ben hatırlatırım. Bana tıklarsan arşivim açılır.",
 ];
 
 pub fn huginn_text(t: &Task) -> String {
     match t.time {
-        Some(h) if t.snooze.is_none() => format!("Saat {}. {}", h.format("%H.%M"), t.title),
-        _ => format!("Yine geldim. {}", t.title),
+        Some(h) if t.snooze.is_none() => format!("{} {}. {}", tr("Saat", "It is"), clock(h), t.title),
+        _ => format!("{} {}", tr("Yine geldim.", "Back again."), t.title),
     }
 }
 pub fn muninn_text(t: &Task, today: NaiveDate) -> String {
     let days = (today - t.first_date).num_days();
+    if en() {
+        let s = |n: i64| if n == 1 { "" } else { "s" };
+        return if days > 0 {
+            format!("You have put this off for {days} day{}: {}", s(days), t.title)
+        } else if t.postponed > 0 {
+            format!("You have put this off {} time{}: {}", t.postponed, s(t.postponed as i64), t.title)
+        } else {
+            format!("Huginn told you, but I think you missed it: {}", t.title)
+        };
+    }
     if days > 0 {
         format!("Bunu {days} gündür erteliyorsun: {}", t.title)
     } else if t.postponed > 0 {
@@ -236,6 +293,9 @@ pub fn parse_time(s: &str) -> Option<NaiveTime> {
 }
 
 pub fn day_name(d: NaiveDate) -> String {
+    if en() {
+        return d.format("%A, %-d %B").to_string();
+    }
     const M: [&str; 12] =
         ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
     const D: [&str; 7] = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
@@ -243,6 +303,9 @@ pub fn day_name(d: NaiveDate) -> String {
 }
 /// Dar yerler için: "28 Ara Pzt"
 pub fn short_day(d: NaiveDate) -> String {
+    if en() {
+        return d.format("%a %-d %b").to_string();
+    }
     const D: [&str; 7] = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
     let full = day_name(d);
     let month: String = full.split(' ').nth(1).unwrap_or("").chars().take(3).collect();
@@ -250,9 +313,9 @@ pub fn short_day(d: NaiveDate) -> String {
 }
 pub fn relative_day(d: NaiveDate, today: NaiveDate) -> String {
     match (d - today).num_days() {
-        0 => "Bugün".into(),
-        1 => "Yarın".into(),
-        -1 => "Dün".into(),
+        0 => tr("Bugün", "Today").into(),
+        1 => tr("Yarın", "Tomorrow").into(),
+        -1 => tr("Dün", "Yesterday").into(),
         _ => day_name(d),
     }
 }
@@ -269,6 +332,13 @@ pub fn path() -> PathBuf {
 }
 
 fn read() -> io::Result<Data> {
+    let d = read_file();
+    if let Ok(d) = &d {
+        LANG.set(d.settings.lang);
+    }
+    d
+}
+fn read_file() -> io::Result<Data> {
     match fs::read(path()) {
         Ok(b) => serde_json::from_slice(&b).or_else(|_| {
             // Bozuk dosyanın üstüne yazma, kenara al.
@@ -290,6 +360,7 @@ pub fn update<R>(f: impl FnOnce(&mut Data) -> R) -> io::Result<(Data, R)> {
     let _l = NamedLock::acquire(&wide("Local\\HuginnMuninnVeri"));
     let mut d = read()?;
     let r = f(&mut d);
+    LANG.set(d.settings.lang);
     let p = path();
     if let Some(dir) = p.parent() {
         fs::create_dir_all(dir)?;
@@ -359,6 +430,18 @@ mod tests {
         d.move_to(id, at(25, 0, 0).date());
         assert_eq!(d.next_alert(at(25, 14, 0)), Some((id, Who::Huginn)));
         assert!(muninn_text(&d.tasks[0], at(25, 0, 0).date()).contains("2 gündür"));
+    }
+    #[test]
+    fn ingilizce_metinler() {
+        LANG.set(1);
+        let today = at(25, 0, 0).date();
+        let mut d = Data::default();
+        d.add_task("library", today, parse_time("14:00"), at(24, 8, 0));
+        d.add_task("bill", at(24, 0, 0).date(), None, at(23, 8, 0));
+        assert_eq!(d.greeting(today).unwrap(), "You said you would do this today: library. 1 older task is still waiting too.");
+        assert_eq!(huginn_text(&d.tasks[0]), "It is 14:00. library");
+        assert_eq!(muninn_text(&d.tasks[1], today), "You have put this off for 1 day: bill");
+        assert_eq!((day_name(today), short_day(today)), ("Friday, 25 December".into(), "Fri 25 Dec".into()));
     }
     #[test]
     fn selamlama() {

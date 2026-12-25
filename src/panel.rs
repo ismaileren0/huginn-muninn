@@ -3,14 +3,14 @@
 //! (bir sanat pikseli) katıdır. Huginn taş kulede, Muninn mumlu arşivde yaşar.
 
 use crate::{
-    data::{self, Data, Note, Task},
+    data::{self, en, tr, Data, Note, Task},
     win,
 };
 use chrono::{Duration, NaiveDate, NaiveDateTime};
 use eframe::egui::*;
 use std::time::{Instant, SystemTime};
 
-pub const TITLES: [&str; 3] = ["Huginn", "Muninn", "Huginn ve Muninn"];
+pub const TITLES: [&str; 3] = ["Huginn", "Muninn", "Huginn & Muninn"];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum View {
@@ -254,13 +254,18 @@ fn grand_scroll(r: Rect, p: f32) -> Shape {
     Shape::Vec(v)
 }
 
-const STORY: [&str; 4] = [
+const STORY: [[&str; 4]; 2] = [[
     "Kuzeyin eski masallarında bilge tanrı Odin'in omuzlarında iki kuzgun otururdu. Birinin adı Huginn'di, yani düşünce. Ötekinin adı Muninn'di, yani hafıza.",
     "Her sabah gün doğarken kanat açar, bütün dünyayı dolaşırlardı. Dönünce gördükleri her şeyi Odin'in kulağına fısıldarlardı.",
     "Odin her gün onlar için kaygılanırdı. Huginn'in dönmemesinden korkar, Muninn için daha da çok korkardı. Çünkü insan düşünmeden de, hatırlamadan da yolunu bulamaz.",
     "Şimdi senin ekranına kondular. Huginn yapacaklarını düşünür, vakti gelince haber verir. Muninn olanı biteni saklar, unuttuğunu hatırlatır.",
-];
-const ABOUT: [[(&str, &str); 3]; 2] = [
+], [
+    "In the old tales of the North, two ravens sat on the shoulders of the wise god Odin. One was called Huginn, which means thought. The other was called Muninn, which means memory.",
+    "Every morning at dawn they spread their wings and flew across the whole world. When they came back, they whispered everything they had seen into Odin's ear.",
+    "Odin worried about them every day. He feared that Huginn might not return, and he feared even more for Muninn. Without thought or memory, no one can find their way.",
+    "Now they have landed on your screen. Huginn thinks about what you plan to do and tells you when it is time. Muninn keeps what has happened and reminds you of what you forgot.",
+]];
+const ABOUT: [[[(&str, &str); 3]; 2]; 2] = [[
     [
         ("Kimdir?", "Odin'in düşünceyi simgeleyen kuzgunu. Her gün dünyayı dolaşır, haber getirir."),
         ("Ne yapar?", "Görevlerini tutar. Saati gelince uçar, konar ve sana haber verir."),
@@ -271,7 +276,18 @@ const ABOUT: [[(&str, &str); 3]; 2] = [
         ("Ne yapar?", "Notlarını ve biten işlerini saklar. Huginn'i duymazsan ikinci kez o hatırlatır."),
         ("Nasıl konuşulur?", "Ona tıkla, notunu yaz. Eskileri aramayla bulursun."),
     ],
-];
+], [
+    [
+        ("Who is he?", "Odin's raven of thought. Every day he flies across the world and brings back news."),
+        ("What does he do?", "He keeps your tasks. When it is time, he flies up, lands and lets you know."),
+        ("How do I talk to him?", "Click him and type what you will do. Add a time to get a reminder."),
+    ],
+    [
+        ("Who is he?", "Odin's raven of memory. Odin feared most that he would not come back."),
+        ("What does he do?", "He keeps your notes and finished work. If you miss Huginn, he reminds you again."),
+        ("How do I talk to him?", "Click him and write your note. Use search to find old ones."),
+    ],
+]];
 
 enum Undo {
     Task(Task),
@@ -406,9 +422,9 @@ fn setup_style(ctx: &Context, p: f32) {
     });
 }
 
-/// Türkçe büyük/küçük harf ayrımı olmadan arama.
+/// Arama için: büyük/küçük harf ve i/ı ayrımı yapılmaz, iki dilde de çalışır.
 fn fold(s: &str) -> String {
-    s.replace('I', "ı").replace('İ', "i").to_lowercase()
+    s.replace(['I', 'İ', 'ı'], "i").to_lowercase()
 }
 
 /// Bir kuşun renkleriyle çizen bileşenler.
@@ -594,7 +610,7 @@ impl Panel {
         if m.is_none() || m != self.seen {
             match data::load() {
                 Ok(d) => (self.data, self.seen) = (d, m),
-                Err(e) => self.error = Some(format!("Kayıtlar okunamadı: {e}")),
+                Err(e) => self.error = Some(format!("{}: {e}", tr("Kayıtlar okunamadı", "Could not read your data"))),
             }
         }
     }
@@ -607,7 +623,7 @@ impl Panel {
                 true
             }
             Err(e) => {
-                self.error = Some(format!("Kaydedilemedi: {e}"));
+                self.error = Some(format!("{}: {e}", tr("Kaydedilemedi", "Could not save")));
                 false
             }
         }
@@ -623,28 +639,28 @@ impl Panel {
         let time_ok = self.time.trim().is_empty() || data::parse_time(&self.time).is_some();
         let mut add = false;
         let w = ui.available_width();
-        let r = k.field(ui, &mut self.title, "Ne yapacaksın?", w, 1, k.s.text);
+        let r = k.field(ui, &mut self.title, tr("Ne yapacaksın?", "What will you do?"), w, 1, k.s.text);
         if self.view != View::Muninn && std::mem::take(&mut self.focus_input) {
             r.request_focus();
         }
         let enter = |ui: &Ui, r: &Response| r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         add |= enter(ui, &r);
         ui.horizontal(|ui| {
-            if k.button(ui, "‹", false, self.day > 0).on_hover_text("Önceki gün").clicked() {
+            if k.button(ui, "‹", false, self.day > 0).on_hover_text(tr("Önceki gün", "Previous day")).clicked() {
                 self.day -= 1;
             }
             let name = if self.day < 2 { data::relative_day(day, today) } else { data::short_day(day) };
             ui.add_sized([56.0 * p, 17.0 * p], Label::new(name));
-            if k.button(ui, "›", false, true).on_hover_text("Sonraki gün").clicked() {
+            if k.button(ui, "›", false, true).on_hover_text(tr("Sonraki gün", "Next day")).clicked() {
                 self.day += 1;
             }
-            let t = k.field(ui, &mut self.time, "Saat", 40.0 * p, 1, if time_ok { k.s.text } else { WARN });
-            let t = t.on_hover_text("14:30 gibi. Boş bırakırsan hatırlatma olmaz.");
+            let t = k.field(ui, &mut self.time, tr("Saat", "Time"), 40.0 * p, 1, if time_ok { k.s.text } else { WARN });
+            let t = t.on_hover_text(tr("14:30 gibi. Boş bırakırsan hatırlatma olmaz.", "Like 14:30. Leave it empty for no reminder."));
             add |= enter(ui, &t);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| add |= k.button(ui, "Ekle", true, true).clicked());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| add |= k.button(ui, tr("Ekle", "Add"), true, true).clicked());
         });
         if !time_ok {
-            ui.label(RichText::new("Saati 14:30 gibi yaz.").color(WARN));
+            ui.label(RichText::new(tr("Saati 14:30 gibi yaz.", "Write the time like 14:30.")).color(WARN));
         }
         if add && time_ok && !self.title.trim().is_empty() {
             let (title, time) = (self.title.clone(), data::parse_time(&self.time));
@@ -667,12 +683,12 @@ impl Panel {
         ScrollArea::vertical().id_salt("gorevler").auto_shrink(false).show(ui, |ui| {
             if open.is_empty() && done.is_empty() {
                 ui.add_space(8.0 * p);
-                ui.label("Ufuk sakin, bekleyen iş yok.");
-                ui.add(Label::new(k.dim("Yukarı yaz. Saat verirsen vaktinde haber veririm.")).wrap());
+                ui.label(tr("Ufuk sakin, bekleyen iş yok.", "The horizon is calm. Nothing is waiting."));
+                ui.add(Label::new(k.dim(tr("Yukarı yaz. Saat verirsen vaktinde haber veririm.", "Write above. Add a time and I will tell you when it comes."))).wrap());
             }
             let mut last = None;
             for t in &open {
-                let group = if t.date < today { "Gecikenler".to_string() } else { data::relative_day(t.date, today) };
+                let group = if t.date < today { tr("Gecikenler", "Overdue").to_string() } else { data::relative_day(t.date, today) };
                 if last.as_ref() != Some(&group) {
                     k.section(ui, &group, if t.date < today { WARN } else { k.s.accent });
                     last = Some(group);
@@ -680,7 +696,7 @@ impl Panel {
                 self.task_row(ui, k, t, now);
             }
             if !done.is_empty() {
-                k.section(ui, "Bugün bitenler", k.s.dim);
+                k.section(ui, tr("Bugün bitenler", "Done today"), k.s.dim);
                 for t in &done {
                     self.task_row(ui, k, t, now);
                 }
@@ -709,16 +725,16 @@ impl Panel {
                                 let c = if d < now { WARN } else { k.s.accent };
                                 let (r, _) = ui.allocate_exact_size(vec2(5.0, 11.0) * k.p, Sense::hover());
                                 ui.painter().add(bitmap(r.min + vec2(0.0, 2.0) * k.p, &ICON_CLOCK, c, k.p));
-                                ui.label(RichText::new(d.format("%H.%M").to_string()).color(c));
+                                ui.label(RichText::new(data::clock(d.time())).color(c));
                             }
                             let days = (today - t.first_date).num_days();
                             if days > 0 {
-                                ui.label(k.dim(format!("{days} gündür")));
+                                ui.label(k.dim(if en() { format!("{days} day{} late", if days == 1 { "" } else { "s" }) } else { format!("{days} gündür") }));
                             }
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 7.0 * k.p;
-                            if k.link(ui, "Sil").clicked() {
+                            if k.link(ui, tr("Sil", "Delete")).clicked() {
                                 let id = t.id;
                                 if self.change(|d| d.tasks.retain(|x| x.id != id)) {
                                     self.undo = Some((Undo::Task(t.clone()), Instant::now()));
@@ -726,7 +742,7 @@ impl Panel {
                             }
                             if !done {
                                 let (label, to) =
-                                    if t.date < today { ("Bugüne al", today) } else { ("Ertesi güne", t.date + Duration::days(1)) };
+                                    if t.date < today { (tr("Bugüne al", "To today"), today) } else { (tr("Ertesi güne", "Next day"), t.date + Duration::days(1)) };
                                 if k.link(ui, label).clicked() {
                                     self.change(|d| d.move_to(t.id, to));
                                 }
@@ -741,10 +757,10 @@ impl Panel {
     fn focus_button(&mut self, ui: &mut Ui, k: Kit, now: NaiveDateTime) {
         if self.data.focus_active(now) {
             let left = (self.data.focus_until.unwrap() - now).num_seconds() / 60 + 1;
-            if k.button(ui, &format!("Odak: {left} dk kaldı, bitir"), true, true).clicked() {
+            if k.button(ui, &if en() { format!("{left} min left, end focus") } else { format!("Odak: {left} dk kaldı, bitir") }, true, true).clicked() {
                 self.change(|d| d.focus_until = None);
             }
-        } else if k.button(ui, "25 dk odaklan", false, true).on_hover_text("Kuzgunlar uçup gider, süre dolunca döner.").clicked() {
+        } else if k.button(ui, tr("25 dk odaklan", "Focus 25 min"), false, true).on_hover_text(tr("Kuzgunlar uçup gider, süre dolunca döner.", "The ravens fly away and return when time is up.")).clicked() {
             self.change(|d| d.focus_until = Some(now + Duration::minutes(data::FOCUS_MIN)));
         }
     }
@@ -756,14 +772,14 @@ impl Panel {
         let p = self.p;
         let today = now.date();
         let w = ui.available_width();
-        let r = k.field(ui, &mut self.note, "Neyi aklımda tutayım?", w, 2, k.s.text);
+        let r = k.field(ui, &mut self.note, tr("Neyi aklımda tutayım?", "What should I remember?"), w, 2, k.s.text);
         if self.view == View::Muninn && std::mem::take(&mut self.focus_input) {
             r.request_focus();
         }
         let mut add = r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
         ui.horizontal(|ui| {
-            k.field(ui, &mut self.search, "Hafızada ara", 120.0 * p, 1, k.s.text);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| add |= k.button(ui, "Sakla", true, true).clicked());
+            k.field(ui, &mut self.search, tr("Hafızada ara", "Search memory"), 120.0 * p, 1, k.s.text);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| add |= k.button(ui, tr("Sakla", "Keep"), true, true).clicked());
         });
         if add && !self.note.trim().is_empty() {
             let text = self.note.clone();
@@ -786,29 +802,29 @@ impl Panel {
         let summary = q.is_empty().then(|| self.yesterday(yesterday)).flatten();
         ScrollArea::vertical().id_salt("hafiza").auto_shrink(false).show(ui, |ui| {
             if let Some(s) = summary {
-                k.section(ui, "Dün", k.s.accent);
+                k.section(ui, tr("Dün", "Yesterday"), k.s.accent);
                 ui.add(Label::new(s).wrap());
             }
             if notes.is_empty() && done.is_empty() {
                 ui.add_space(8.0 * p);
                 if q.is_empty() {
-                    ui.label("Raflar henüz boş.");
-                    ui.add(Label::new(k.dim("Not yaz ya da Huginn'deki işleri bitir. Hepsini saklarım.")).wrap());
+                    ui.label(tr("Raflar henüz boş.", "The shelves are still empty."));
+                    ui.add(Label::new(k.dim(tr("Not yaz ya da Huginn'deki işleri bitir. Hepsini saklarım.", "Write a note or finish tasks with Huginn. I keep them all."))).wrap());
                 } else {
-                    ui.label("Böyle bir şey hatırlamıyorum.");
+                    ui.label(tr("Böyle bir şey hatırlamıyorum.", "I do not remember anything like that."));
                 }
             }
             if !notes.is_empty() {
-                k.section(ui, "Notlar", k.s.accent);
+                k.section(ui, tr("Notlar", "Notes"), k.s.accent);
             }
             for n in &notes {
                 k.row(ui, true, |ui| {
                     ui.add(Label::new(RichText::new(&n.text).color(k.s.ink)).wrap().selectable(true));
                     ui.horizontal(|ui| {
-                        let when = format!("{}, {}", data::relative_day(n.created.date(), today), n.created.format("%H.%M"));
+                        let when = format!("{}, {}", data::relative_day(n.created.date(), today), data::clock(n.created.time()));
                         ui.label(RichText::new(when).color(k.s.ink_dim));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if k.link(ui, "Sil").clicked() {
+                            if k.link(ui, tr("Sil", "Delete")).clicked() {
                                 let id = n.id;
                                 if self.change(|d| d.notes.retain(|x| x.id != id)) {
                                     self.undo = Some((Undo::Note(n.clone()), Instant::now()));
@@ -821,11 +837,14 @@ impl Panel {
             let mut last: Option<NaiveDate> = None;
             for (d, t) in &done {
                 if last != Some(d.date()) {
-                    k.section(ui, &format!("{} bitenler", data::relative_day(d.date(), today)), k.s.dim);
+                    k.section(ui, &{
+                        let day = data::relative_day(d.date(), today);
+                        if en() { format!("Done: {day}") } else { format!("{day} bitenler") }
+                    }, k.s.dim);
                     last = Some(d.date());
                 }
                 ui.horizontal(|ui| {
-                    ui.label(k.dim(d.format("%H.%M").to_string()));
+                    ui.label(k.dim(data::clock(d.time())));
                     ui.add(Label::new(t).wrap());
                 });
             }
@@ -836,6 +855,18 @@ impl Panel {
         let done = self.data.tasks.iter().filter(|t| t.done.is_some_and(|d| d.date() == y)).count();
         let left: Vec<&str> =
             self.data.tasks.iter().filter(|t| t.done.is_none() && t.date <= y).map(|t| t.title.as_str()).collect();
+        if en() {
+            let left_text = match left.len() {
+                0 => String::new(),
+                1..=3 => format!("Still open: {}.", left.join(", ")),
+                n => format!("Still open: {} and {} more.", left[..3].join(", "), n - 3),
+            };
+            return match (done, left.is_empty()) {
+                (0, true) => None,
+                (0, false) => Some(left_text),
+                (n, _) => Some(format!("You finished {n} task{}. {left_text}", if n == 1 { "" } else { "s" }).trim_end().into()),
+            };
+        }
         let left_text = match left.len() {
             0 => String::new(),
             1..=3 => format!("Kalanlar: {}.", left.join(", ")),
@@ -857,7 +888,7 @@ impl Panel {
         let mut s = before.clone();
         let mut auto = self.autostart;
         let mut held = false;
-        k.section(ui, "Ayarlar", k.s.accent);
+        k.section(ui, tr("Ayarlar", "Settings"), k.s.accent);
         ui.add_space(4.0 * p);
         Grid::new("ayarlar").num_columns(2).spacing(vec2(16.0, 9.0) * p).show(ui, |ui| {
             let name = |ui: &mut Ui, t: &str| {
@@ -866,9 +897,9 @@ impl Panel {
                     ui.label(t);
                 });
             };
-            name(ui, "Kuzgun sesi");
+            name(ui, tr("Kuzgun sesi", "Raven sound"));
             ui.horizontal(|ui| {
-                if k.check(ui, s.sound, "Kuzgun sesi") {
+                if k.check(ui, s.sound, tr("Kuzgun sesi", "Raven sound")) {
                     s.sound = !s.sound;
                 }
                 // On basamaklı ses sütunları
@@ -883,16 +914,25 @@ impl Panel {
                     let bar = Rect::from_min_max(pos2(r.left() + n as f32 * 7.0 * p, r.bottom() - h.round() * p), pos2(r.left() + (n as f32 * 7.0 + 5.0) * p, r.bottom()));
                     ui.painter().add(fill(bar, if on { k.s.accent } else { k.s.slab[1] }));
                 }
-                for (i, n) in ["Huginn'i dinle", "Muninn'i dinle"].iter().enumerate() {
+                for (i, n) in [tr("Huginn'i dinle", "Hear Huginn"), tr("Muninn'i dinle", "Hear Muninn")].iter().enumerate() {
                     if k.button(ui, n, false, s.sound).clicked() {
                         win::tell_core(win::MSG_CAW, i);
                     }
                 }
             });
             ui.end_row();
+            name(ui, tr("Dil / Language", "Language / Dil"));
+            ui.horizontal(|ui| {
+                for (i, n) in ["Türkçe", "English"].iter().enumerate() {
+                    if k.button(ui, n, s.lang == i as u8, true).clicked() {
+                        s.lang = i as u8;
+                    }
+                }
+            });
+            ui.end_row();
             for (label, v, names) in [
-                ("Kuş boyu", &mut s.size, ["Küçük", "Orta", "Büyük"]),
-                ("Uçuş sıklığı", &mut s.flights, ["Az", "Normal", "Çok"]),
+                (tr("Kuş boyu", "Bird size"), &mut s.size, [tr("Küçük", "Small"), tr("Orta", "Medium"), tr("Büyük", "Large")]),
+                (tr("Uçuş sıklığı", "Flights"), &mut s.flights, [tr("Az", "Few"), tr("Normal", "Normal"), tr("Çok", "Many")]),
             ] {
                 name(ui, label);
                 ui.horizontal(|ui| {
@@ -904,10 +944,10 @@ impl Panel {
                 });
                 ui.end_row();
             }
-            name(ui, "Açılış");
+            name(ui, tr("Açılış", "Startup"));
             ui.horizontal(|ui| {
                 ui.set_min_height(17.0 * p);
-                let t = "Bilgisayar açılınca kuzgunlar da gelsin";
+                let t = tr("Bilgisayar açılınca kuzgunlar da gelsin", "Bring the ravens when the computer starts");
                 let hit = k.check(ui, auto, t);
                 if hit || ui.add(Label::new(RichText::new(t).color(k.s.text)).sense(Sense::click())).clicked() {
                     auto = !auto;
@@ -942,8 +982,8 @@ impl Panel {
         if self.undo.is_none() {
             return false;
         }
-        ui.label("Silindi.");
-        if k.button(ui, "Geri al", true, true).clicked() {
+        ui.label(tr("Silindi.", "Deleted."));
+        if k.button(ui, tr("Geri al", "Undo"), true, true).clicked() {
             match self.undo.take().unwrap().0 {
                 Undo::Task(t) => self.change(|d| d.tasks.push(t)),
                 Undo::Note(n) => self.change(|d| {
@@ -1025,14 +1065,14 @@ impl Panel {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             }
             ui.painter().with_clip_rect(all).add(slab(bar.expand2(vec2(p, 0.0)), [hex(0x10151d), hex(0x2b3442), BLACK], BLACK, p));
-            let g = ui.painter().layout_no_wrap(TITLES[2].into(), FontId::proportional(11.0 * p), hex(0xc9d2dc));
+            let g = ui.painter().layout_no_wrap(tr("Huginn ve Muninn", "Huginn and Muninn").into(), FontId::proportional(11.0 * p), hex(0xc9d2dc));
             let at = pos2(((bar.center().x - g.size().x / 2.0) / p).round() * p, bar.top() + 3.0 * p);
             ui.painter().galley(at, g, Color32::WHITE);
             let corner = bar.right_top() + vec2(-3.0, 2.0) * p;
-            if self.chrome_button(ui, corner, &ICON_CLOSE, "Kapat") {
+            if self.chrome_button(ui, corner, &ICON_CLOSE, tr("Kapat", "Close")) {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
-            if self.chrome_button(ui, corner - vec2(15.0 * p, 0.0), &ICON_MIN, "Küçült") {
+            if self.chrome_button(ui, corner - vec2(15.0 * p, 0.0), &ICON_MIN, tr("Küçült", "Minimize")) {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             }
 
@@ -1042,8 +1082,12 @@ impl Panel {
             let half = (body.width() / p / 2.0 + 0.1).floor() * p;
             let n = self.data.tasks.iter().filter(|t| t.done.is_none() && t.date <= now.date()).count();
             let info = [
-                vec![data::day_name(now.date()), if n == 0 { "Bekleyen iş yok".into() } else { format!("{n} iş bekliyor") }],
-                vec!["Hafıza".into(), format!("{} not", self.data.notes.len())],
+                vec![data::day_name(now.date()), if n == 0 { tr("Bekleyen iş yok", "Nothing waiting").into() } else { if en() { format!("{n} task{} waiting", if n == 1 { "" } else { "s" }) } else { format!("{n} iş bekliyor") } }],
+                vec![tr("Hafıza", "Memory").into(), match self.data.notes.len() {
+                    n if !en() => format!("{n} not"),
+                    1 => "1 note".into(),
+                    n => format!("{n} notes"),
+                }],
             ];
             let mut unders = vec![];
             for (i, lines) in info.iter().enumerate() {
@@ -1092,18 +1136,18 @@ impl Panel {
                     ui.disable();
                 }
                 k.apply(ui);
-                if k.button(ui, "i", true, true).on_hover_text("Kuzgunlar kimdir?").clicked() {
+                if k.button(ui, "i", true, true).on_hover_text(tr("Kuzgunlar kimdir?", "Who are the ravens?")).clicked() {
                     (self.card, self.card_at) = (Card::Info, None);
                 }
                 if !self.undo_bar(ui, k) {
-                    ui.label(k.dim("Kapatınca kuzgunlar arkada çalışır."));
+                    ui.label(k.dim(tr("Kapatınca kuzgunlar arkada çalışır.", "The ravens stay when you close this.")));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if k.button(ui, "Kuzgunları kapat", false, true).on_hover_text("Uygulamayı tamamen kapatır, hatırlatma da gelmez.").clicked() {
+                    if k.button(ui, tr("Kuzgunları kapat", "Quit"), false, true).on_hover_text(tr("Uygulamayı tamamen kapatır, hatırlatma da gelmez.", "Closes the app completely. No reminders will come.")).clicked() {
                         win::tell_core(win::MSG_QUIT, 0);
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
-                    if k.button(ui, if self.settings { "Geri dön" } else { "Ayarlar" }, false, true).clicked() {
+                    if k.button(ui, if self.settings { tr("Geri dön", "Back") } else { tr("Ayarlar", "Settings") }, false, true).clicked() {
                         self.settings = !self.settings;
                     }
                     self.focus_button(ui, k, now);
@@ -1165,7 +1209,7 @@ impl Panel {
         };
         let line = 14.0 * p;
         if self.card == Card::Story {
-            let full = vec2(392.0 * p, (284.0 * p).min(room.height() - 12.0 * p));
+            let full = vec2(392.0 * p, (298.0 * p).min(room.height() - 12.0 * p));
             let size = vec2(full.x, snap(24.0 * p + (full.y - 24.0 * p) * open));
             let min = room.center() - size / 2.0;
             let r = Rect::from_min_size(pos2(snap(min.x), snap(min.y)), size);
@@ -1182,16 +1226,16 @@ impl Panel {
                     let g = ui.painter().layout_no_wrap(t.into(), FontId::proportional(11.0 * s * p), c);
                     ui.painter().galley(pos2(snap(page.center().x - g.size().x / 2.0), page.top() + y * p), g, c);
                 };
-                mid(ui, 8.0, 2.0, "İki Kuzgunun", k.s.ink);
-                mid(ui, 32.0, 2.0, "Hikâyesi", hex(0x5b2f9e));
+                mid(ui, 8.0, 2.0, tr("İki Kuzgunun", "The Tale of"), k.s.ink);
+                mid(ui, 32.0, 2.0, tr("Hikâyesi", "Two Ravens"), hex(0x5b2f9e));
                 ui.add_space(65.0 * p);
                 ui.spacing_mut().item_spacing.y = 6.0 * p;
-                for t in STORY {
+                for t in STORY[en() as usize] {
                     ui.add(Label::new(RichText::new(t).color(k.s.ink).line_height(Some(line))).wrap());
                 }
-                let b = Rect::from_min_size(pos2(snap(page.center().x - 31.0 * p), page.bottom() - 17.0 * p), vec2(80.0, 17.0) * p);
+                let b = Rect::from_min_size(pos2(snap(page.center().x - if en() { 23.0 } else { 31.0 } * p), page.bottom() - 17.0 * p), vec2(80.0, 17.0) * p);
                 ui.scope_builder(UiBuilder::new().max_rect(b), |ui| {
-                    if t >= 1.0 && k.button(ui, "Hoş geldiniz", true, true).clicked() {
+                    if t >= 1.0 && k.button(ui, tr("Hoş geldiniz", "Welcome"), true, true).clicked() {
                         next = Some(Card::None);
                     }
                 });
@@ -1216,10 +1260,10 @@ impl Panel {
                         ui.painter().text(pos2(tx, page.top() + y * p), Align2::LEFT_TOP, t, FontId::proportional(11.0 * s * p), c);
                     };
                     text(12.0, 2.0, TITLES[i], head);
-                    text(36.0, 1.0, ["Düşünce", "Hafıza"][i], k.s.ink_dim);
+                    text(36.0, 1.0, [tr("Düşünce", "Thought"), tr("Hafıza", "Memory")][i], k.s.ink_dim);
                     ui.add_space(68.0 * p);
                     ui.spacing_mut().item_spacing.y = 3.0 * p;
-                    for (q, a) in ABOUT[i] {
+                    for (q, a) in ABOUT[en() as usize][i] {
                         ui.label(RichText::new(q).color(head));
                         ui.add(Label::new(RichText::new(a).color(k.s.ink).line_height(Some(line))).wrap());
                         ui.add_space(5.0 * p);
@@ -1231,10 +1275,10 @@ impl Panel {
                 let k = Kit::new(0, p);
                 k.apply(ui);
                 if t >= 1.0 {
-                    if k.button(ui, "Hikâyeyi oku", false, true).clicked() {
+                    if k.button(ui, tr("Hikâyeyi oku", "Read the story"), false, true).clicked() {
                         next = Some(Card::Story);
                     }
-                    if k.button(ui, "Kapat", true, true).clicked() {
+                    if k.button(ui, tr("Kapat", "Close"), true, true).clicked() {
                         next = Some(Card::None);
                     }
                 }
@@ -1270,14 +1314,14 @@ impl Panel {
         CentralPanel::default().frame(Frame::new().fill(BLACK)).show(ctx, |ui| {
             let all = ui.max_rect();
             let r = all.shrink(2.0 * p);
-            let sub = if i == 0 { data::short_day(now.date()) } else { "Unutmaz".into() };
+            let sub = if i == 0 { data::short_day(now.date()) } else { tr("Unutmaz", "Never forgets").into() };
             let scene_h = self.scenes[i].size()[1] as f32 / 4.0 * p;
             if ui.interact(Rect::from_min_size(all.min, vec2(all.width(), scene_h)), Id::new("tasi"), Sense::drag()).drag_started() {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             }
             ui.set_clip_rect(r);
             let inner = self.world(ui, i, r, &[sub]);
-            if self.chrome_button(ui, r.right_top() + vec2(-3.0, 3.0) * p, &ICON_CLOSE, "Kapat (Esc)") {
+            if self.chrome_button(ui, r.right_top() + vec2(-3.0, 3.0) * p, &ICON_CLOSE, tr("Kapat (Esc)", "Close (Esc)")) {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             let foot = 24.0 * p;
@@ -1298,7 +1342,7 @@ impl Panel {
                     if i == 0 {
                         self.focus_button(ui, k, now);
                     } else {
-                        ui.label(k.dim("Enter saklar, Shift+Enter alt satır"));
+                        ui.label(k.dim(tr("Enter saklar, Shift+Enter alt satır", "Enter keeps, Shift+Enter new line")));
                     }
                 }
             });
@@ -1486,6 +1530,13 @@ mod tests {
         u.click("Çok");
         let s = data::load().unwrap().settings;
         assert_eq!((s.size, s.flights), (2, 2));
+        // Dil anında değişir ve kaydedilir.
+        u.click("English");
+        assert_eq!(data::load().unwrap().settings.lang, 1);
+        u.click("Back");
+        assert!(u.find("What will you do?").is_some() && u.find("Ne yapacaksın?").is_none());
+        u.click("Settings");
+        u.click("Türkçe");
         u.click("Geri dön");
         u.click("25 dk odaklan");
         assert!(data::load().unwrap().focus_active(data::now()));
@@ -1502,14 +1553,15 @@ mod tests {
         std::env::set_var("HUGINN_VERI", format!("{dir}/veri"));
         const K: f32 = 1.25;
         let p = art_pixel(K);
-        for (name, view, card, settings) in [
+        for (lang, (name, view, card, settings)) in (0..2).flat_map(|l| [
             ("ana", View::Main, Card::None, false),
             ("ayar", View::Main, Card::None, true),
             ("hikaye", View::Main, Card::Story, false),
             ("bilgi", View::Main, Card::Info, false),
             ("h", View::Huginn, Card::None, false),
             ("m", View::Muninn, Card::None, false),
-        ] {
+        ].map(|c| (l, c))) {
+            data::update(|d| d.settings.lang = lang).unwrap();
             let size = window_size(view, p, f32::INFINITY) / p;
             let ctx = Context::default();
             let input = |t: f64| {
@@ -1585,7 +1637,7 @@ mod tests {
                 }
             }
             let bytes: Vec<u8> = px.iter().flatten().map(|v| *v as u8).collect();
-            let f = std::fs::File::create(format!("{dir}/n_{name}.png")).unwrap();
+            let f = std::fs::File::create(format!("{dir}/n_{name}{lang}.png")).unwrap();
             let mut e = png::Encoder::new(f, w as u32, h as u32);
             e.set_color(png::ColorType::Rgb);
             e.write_header().unwrap().write_image_data(&bytes).unwrap();
