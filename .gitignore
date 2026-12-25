@@ -1,0 +1,4 @@
+/target
+*.exe
+# Bu bilgisayara özel derleme klasörü ayarı
+/.cargo/

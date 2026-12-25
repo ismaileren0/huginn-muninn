@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Huginn ve Muninn: görsel örnek</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0f1519;color:#dfe7e8;font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible{outline:2px solid #8fd0ff;outline-offset:2px}
+#stage{position:relative;height:min(74vh,680px);min-height:460px;overflow:hidden;background:linear-gradient(#31505a,#7d9a98 62%,#b9b8a2)}
+#stage>svg{position:absolute;inset:0;width:100%;height:100%}
+.win{position:absolute;background:#f6f7f5;color:#26302f;border-radius:8px;box-shadow:0 14px 34px #0007;overflow:hidden}
+.bar{height:32px;padding:0 12px;display:flex;align-items:center;justify-content:space-between;background:#e3e7e4;font-size:12px;cursor:move;user-select:none;touch-action:none}
+.in{padding:16px 20px;font-size:13px}
+.in p{margin:0 0 9px}
+.ln{height:7px;border-radius:4px;background:#d7dcd8;margin:0 0 11px}
+#w1{left:7%;top:40%;width:35%;height:45%}
+#w2{left:55%;top:46%;width:33%;height:36%}
+#task{position:absolute;left:0;right:0;bottom:0;height:42px;background:#17242af2;display:flex;align-items:center;justify-content:center;gap:12px}
+#task i{width:22px;height:22px;border-radius:5px;background:#48626a}
+#clock{position:absolute;right:16px;font-size:12px}
+.raven{position:absolute;left:0;top:0;width:174px;height:186px;pointer-events:none;z-index:5}
+.say{position:absolute;left:0;top:0;z-index:6;width:250px;padding:11px 14px;border-radius:10px;background:#10191d;border:1px solid var(--c);font-size:14px;box-shadow:0 8px 24px #0008}
+.say[hidden]{display:none}
+.say b{color:var(--c);font-weight:600;display:block;font-size:12px}
+.say div{display:flex;gap:7px;margin-top:9px}
+.say button{border:1px solid #4a5b61;background:#1d2a30;border-radius:6px;padding:3px 10px;font-size:13px}
+.say button:hover{border-color:var(--c)}
+#ctl{display:flex;flex-wrap:wrap;gap:8px;padding:16px 24px;background:#172025}
+#ctl button{background:#25333a;border:1px solid #3a4c54;border-radius:7px;padding:8px 15px}
+#ctl button:hover{background:#30424b}
+main{max-width:1080px;margin:0 auto;padding:36px 24px 60px}
+.bird{margin-bottom:40px}
+.bird h2{margin:0;font-size:24px;color:var(--c)}
+.bird p{margin:4px 0 14px;max-width:62ch;color:#b4c1c4}
+.poses{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.poses figure{margin:0;background:#93aaa7;border-radius:8px;text-align:center;overflow:hidden}
+.poses canvas{width:100%;display:block;margin:8px auto 0}
+.poses figcaption{padding:6px;background:#1c272c;font-size:13px}
+@media(max-width:700px){.poses{grid-template-columns:repeat(2,1fr)}.say{width:210px}#w1{width:46%;left:3%}#w2{width:42%;left:55%}}
+</style>
+</head>
+<body>
+<div id="stage">
+  <svg viewBox="0 0 1000 600" preserveAspectRatio="none" aria-hidden="true">
+    <path fill="#5d7f82" d="M0 330 130 210 220 290 370 130 520 310 640 220 780 340 900 200 1000 290V600H0Z"/>
+    <path fill="#3b5b60" d="M0 430 160 320 300 420 460 300 610 440 790 330 1000 430V600H0Z"/>
+    <path fill="#24393e" d="M0 520 200 450 420 510 650 460 1000 520V600H0Z"/>
+  </svg>
+  <div class="win" id="w1"><div class="bar"><span>Rapor.docx</span><span>✕</span></div><div class="in"><p><strong>Dönem raporu</strong></p><div class="ln"></div><div class="ln" style="width:92%"></div><div class="ln" style="width:96%"></div><div class="ln" style="width:60%"></div></div></div>
+  <div class="win" id="w2"><div class="bar"><span>Tarayıcı</span><span>✕</span></div><div class="in"><div class="ln" style="width:70%"></div><div class="ln"></div><div class="ln" style="width:84%"></div></div></div>
+  <div id="task"><i></i><i></i><i></i><i></i><span id="clock">14:00</span></div>
+</div>
+<div id="ctl">
+  <button data-a="task">Görev zamanı geldi</button>
+  <button data-a="past">Dünü hatırlat</button>
+  <button data-a="chat">Atışsınlar</button>
+  <button data-a="focus">Odaklanma modu</button>
+  <button data-a="sleep">Uyusunlar</button>
+  <button data-a="move">Yer değiştirsinler</button>
+</div>
+<main>
+  <section class="bird" style="--c:#4fd8d2"><h2>Huginn, düşünce</h2><p>Turkuaz parıltılı ve hareketli. Bugünü ve sıradaki işi takip eder.</p><div class="poses" data-k="h"></div></section>
+  <section class="bird" style="--c:#c58aff"><h2>Muninn, hafıza</h2><p>Mor parıltılı ve sakin. Sözlerini ve ertelediklerini unutmaz, sana parşömenle getirir.</p><div class="poses" data-k="m"></div></section>
+</main>
+<script>
+/* Kareler kuzgunlar.png içinde: üst sıra Huginn, alt sıra Muninn. */
+const W=232,H=248,S=.75,FEET=218,ATLAS=new Image();
+function frame(pose,t,f){
+ if(pose==='fly')return 6+[0,1,2,3,4,4,3,2,1,0][(t/52|0)%10];
+ if(pose==='walk')return 4+(t/190|0)%2;
+ if(pose==='talk')return'1011010010'[(t/130|0)%10]==='1'?3:0;
+ if(pose==='sleep')return 11;
+ if(pose==='preen')return t%2600<1900?12:0;
+ if(pose==='scroll')return 13;
+ const m=t%4200;return m>4050?2:(t/900|0)%2;
+}
+function draw(cv,k,fr,flip){const c=cv.getContext('2d');c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,W,H);if(flip)c.setTransform(-1,0,0,1,W,0);c.drawImage(ATLAS,fr*W,k==='m'?H:0,W,H,0,0,W,H)}
+const stage=document.getElementById('stage'),$=s=>document.querySelector(s);
+function kenar(el,fx){const a=$(el).getBoundingClientRect(),b=stage.getBoundingClientRect();return{x:a.left-b.left+a.width*fx,y:a.top-b.top}}
+const SPOT={rapor:()=>kenar('#w1',.25),rapor2:()=>kenar('#w1',.78),web:()=>kenar('#w2',.3),web2:()=>kenar('#w2',.8),cubuk:()=>kenar('#task',.47),cubuk2:()=>kenar('#task',.9)};
+class Raven{
+ constructor(k,name,color,spot,flip){
+  Object.assign(this,{k,name,spot,flip,pose:'perch',x:0,y:0,off:k==='m'?1700:0,last:'',dx:0,go:0});
+  this.cv=document.createElement('canvas');this.cv.className='raven';this.cv.width=W;this.cv.height=H;
+  this.b=document.createElement('div');this.b.className='say';this.b.hidden=true;this.b.style.setProperty('--c',color);this.b.setAttribute('role','status');
+  stage.append(this.cv,this.b);
+ }
+ fly(to){return new Promise(r=>{const e=typeof to==='function'?to:SPOT[to];this.quiet();this.dx=this.go=0;this.pose='fly';const d=e();
+  this.f={x:this.x,y:this.y,e,t0:performance.now(),ms:Math.max(750,Math.hypot(d.x-this.x,d.y-this.y)*2.1),r,to};this.flip=d.x<this.x})}
+ walk(d){this.go=d;this.flip=d<0;this.pose='walk'}
+ say(text,btn,pose='talk'){this.pose=pose;this.b.textContent='';const n=document.createElement('b');n.textContent=this.name;this.b.append(n,text);
+  if(btn){const w=document.createElement('div');for(const[l,fn]of btn){const q=document.createElement('button');q.textContent=l;q.onclick=fn;w.append(q)}this.b.append(w)}
+  this.b.hidden=false;clearTimeout(this.tt);this.tt=setTimeout(()=>{if(this.pose==='talk')this.pose='perch'},1700)}
+ quiet(){this.b.hidden=true;if(this.pose==='talk'||this.pose==='scroll')this.pose='perch'}
+ step(t){
+  if(this.f){const f=this.f,p=Math.min(1,(t-f.t0)/f.ms),q=p*p*(3-2*p),e=f.e();f.p=p;
+   this.x=f.x+(e.x-f.x)*q;this.y=f.y+(e.y-f.y)*q-Math.sin(p*Math.PI)*70;
+   if(p===1){this.f=null;this.spot=f.to;this.pose='perch';f.r()}
+  }else{const s=typeof this.spot==='function'?this.spot():SPOT[this.spot]();if(this.go){const v=Math.sign(this.go)*Math.min(.7,Math.abs(this.go));this.dx+=v;this.go-=v;if(!this.go&&this.pose==='walk')this.pose='perch'}this.x=s.x+this.dx;this.y=s.y}
+  const fr=frame(this.pose,t+this.off,this.f),key=fr+'/'+this.flip;
+  if(key!==this.last){this.last=key;draw(this.cv,this.k,fr,this.flip)}
+  this.cv.style.transform=`translate(${Math.round(this.x-W*S/2)}px,${Math.round(this.y-FEET*S)}px)`;
+  if(!this.b.hidden){const w=this.b.offsetWidth,h=this.b.offsetHeight;
+   this.b.style.transform=`translate(${Math.round(Math.max(8,Math.min(stage.clientWidth-w-8,this.x-w/2)))}px,${Math.round(Math.max(8,this.y-160*S-h))}px)`}
+ }
+}
+const H1=new Raven('h','Huginn','#4fd8d2','rapor2',false),M1=new Raven('m','Muninn','#c58aff','web2',true);
+let run=0;
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+/* Yeni sahne başlayınca eskisi kendiliğinden durur. */
+async function scene(fn){const id=++run;H1.quiet();M1.quiet();for(const r of[H1,M1])if(!r.f)r.pose='perch';
+ try{await fn(async p=>{await p;if(id!==run)throw 0})}catch(e){if(e!==0)throw e}}
+const out=s=>()=>({x:s<0?-120:stage.clientWidth+120,y:70});
+const A={
+ task:()=>scene(async w=>{
+  const ok=()=>scene(async w=>{H1.say('Güzel. Bitince haber ver.');await w(wait(2300));H1.quiet()});
+  const later=()=>scene(async w=>{H1.say('Peki, 14.10’da yine gelirim.');await w(wait(2000));H1.quiet();M1.say('Not ettim. Bu dördüncü erteleme.');await w(wait(2600));M1.quiet()});
+  await w(H1.fly('rapor'));H1.say('Saat 14.00, rapora başlama vakti.',[['Başladım',ok],['10 dk ertele',later]]);
+  await w(wait(7000));H1.quiet();await w(M1.fly('rapor2'));M1.flip=true;H1.flip=false;
+  M1.say('Bu raporu üç gündür erteliyorsun.',[['Başladım',ok],['10 dk ertele',later]])}),
+ past:()=>scene(async w=>{await w(M1.fly('web'));M1.say('Dün, bugün raporu bitirip kütüphaneye gideceğini söylemiştin.',null,'scroll');await w(wait(4200));M1.quiet();H1.say('Önce rapor. Kütüphane 18.00’e kadar açık.');await w(wait(3200));H1.quiet()}),
+ chat:()=>scene(async w=>{await w(Promise.all([H1.fly('rapor'),M1.fly('rapor2')]));H1.flip=false;M1.flip=true;
+  for(const[r,s]of[[H1,'Bugün kesin bitirir.'],[M1,'Dün de öyle demiştin.'],[H1,'Dün yağmur vardı.'],[M1,'Yoktu. Hatırlıyorum.']]){r.say(s);await w(wait(2100));r.quiet()}}),
+ focus:()=>scene(async w=>{H1.say('Gidiyoruz. 25 dakika senin.');await w(wait(1700));await w(Promise.all([H1.fly(out(-1)),M1.fly(out(1))]));await w(wait(3000));
+  await w(Promise.all([H1.fly('rapor2'),M1.fly('web2')]));H1.say('Süre doldu. Biraz ara ver.');await w(wait(2600));H1.quiet()}),
+ sleep:()=>scene(async w=>{await w(Promise.all([H1.fly('cubuk'),M1.fly('cubuk2')]));H1.pose=M1.pose='sleep'}),
+ move:()=>scene(async w=>{const s=Object.keys(SPOT).filter(n=>n!==H1.spot&&n!==M1.spot).sort(()=>Math.random()-.5);await w(Promise.all([H1.fly(s[0]),M1.fly(s[1])]));M1.pose='preen';const d=H1.x<stage.clientWidth/2?1:-1;H1.walk(45*d);await w(wait(1600));H1.walk(-45*d);await w(wait(1600));M1.pose='perch'})
+};
+document.querySelectorAll('#ctl button').forEach(b=>b.onclick=()=>A[b.dataset.a]());
+document.querySelectorAll('.bar').forEach(b=>{b.onpointerdown=e=>{const w=b.parentNode,x=e.clientX-w.offsetLeft,y=e.clientY-w.offsetTop;b.setPointerCapture(e.pointerId);
+ b.onpointermove=e=>{w.style.left=Math.max(0,Math.min(stage.clientWidth-w.offsetWidth,e.clientX-x))+'px';w.style.top=Math.max(130,Math.min(stage.clientHeight-90,e.clientY-y))+'px'};
+ b.onpointerup=b.onpointercancel=()=>b.onpointermove=null}});
+const sheet=[];
+document.querySelectorAll('.poses').forEach(p=>{for(const[pose,l]of[['perch','Tünüyor'],['fly','Uçuyor'],['walk','Yürüyor'],['talk','Konuşuyor'],['preen','Tüyünü düzeltiyor'],['sleep','Uyuyor'],['scroll','Parşömen getiriyor']]){
+ const f=document.createElement('figure'),c=document.createElement('canvas'),n=document.createElement('figcaption');c.width=W;c.height=H;n.textContent=l;f.append(c,n);p.append(f);sheet.push({k:p.dataset.k,pose,c,last:-1})}});
+const still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+function loop(t){H1.step(t);M1.step(t);for(const s of sheet){const f=still?0:frame(s.pose,t);if(f!==s.last){s.last=f;draw(s.c,s.k,f)}}requestAnimationFrame(loop)}
+ATLAS.onload=()=>requestAnimationFrame(loop);ATLAS.src='kuzgunlar.png';
+</script>
+</body>
+</html>
