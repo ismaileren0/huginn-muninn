@@ -61,6 +61,13 @@ pub struct Task {
     pub stage: u8,
     #[serde(default)]
     pub nudged: Option<NaiveDateTime>,
+    /// Elle verilen sıra; hiç sürüklenmediyse `UNSORTED`, o zaman saate göre dizilir.
+    #[serde(default = "unsorted")]
+    pub order: u32,
+}
+pub const UNSORTED: u32 = u32::MAX;
+fn unsorted() -> u32 {
+    UNSORTED
 }
 
 impl Task {
@@ -136,6 +143,7 @@ impl Data {
             snooze: None,
             stage: if past { 3 } else { 0 },
             nudged: None,
+            order: UNSORTED,
         });
         id
     }
@@ -162,10 +170,27 @@ impl Data {
     pub fn move_to(&mut self, id: u64, date: NaiveDate) {
         if let Some(t) = self.task_mut(id) {
             t.date = date;
+            t.order = UNSORTED;
             t.postponed += 1;
             t.snooze = None;
             t.stage = 0;
             t.nudged = None;
+        }
+    }
+    /// Ekranda yukarıdan aşağı görünen sırayı kaydeder.
+    pub fn sort_tasks(&mut self, ids: &[u64]) {
+        for (n, id) in ids.iter().enumerate() {
+            if let Some(t) = self.task_mut(*id) {
+                t.order = n as u32;
+            }
+        }
+    }
+    /// Notlar ekranda sondan başa durur. Aramada görünmeyen notların yeri değişmez.
+    pub fn sort_notes(&mut self, ids: &[u64]) {
+        let slots: Vec<usize> = (0..self.notes.len()).filter(|i| ids.contains(&self.notes[*i].id)).collect();
+        let sorted: Vec<Note> = ids.iter().rev().filter_map(|id| self.notes.iter().find(|n| n.id == *id).cloned()).collect();
+        for (i, n) in slots.into_iter().zip(sorted) {
+            self.notes[i] = n;
         }
     }
     /// Şu an söylenmesi gereken hatırlatma: hangi görev, hangi kuş.
@@ -442,6 +467,21 @@ mod tests {
         assert_eq!(huginn_text(&d.tasks[0]), "It is 14:00. library");
         assert_eq!(muninn_text(&d.tasks[1], today), "You have put this off for 1 day: bill");
         assert_eq!((day_name(today), short_day(today)), ("Friday, 25 December".into(), "Fri 25 Dec".into()));
+    }
+    #[test]
+    fn not_siralama() {
+        let mut d = Data::default();
+        ["a", "b", "c", "d"].iter().for_each(|t| d.add_note(t, at(25, 9, 0)));
+        let shown = |d: &Data| d.notes.iter().rev().map(|n| n.text.clone()).collect::<String>();
+        assert_eq!(shown(&d), "dcba");
+        d.sort_notes(&[1, 4, 3, 2]);
+        assert_eq!(shown(&d), "adcb");
+        // Aramada yalnız a ve c görünürken yer değiştirme: d ve b yerinde kalır.
+        d.sort_notes(&[3, 1]);
+        assert_eq!(shown(&d), "cdab");
+        // Bu arada silinmiş bir not sırayı bozmaz.
+        d.sort_notes(&[2, 99, 3]);
+        assert_eq!(shown(&d), "bdac");
     }
     #[test]
     fn selamlama() {

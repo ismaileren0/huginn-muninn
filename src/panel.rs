@@ -6,7 +6,7 @@ use crate::{
     data::{self, en, tr, Data, Note, Task},
     win,
 };
-use chrono::{Duration, NaiveDate, NaiveDateTime};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
 use eframe::egui::*;
 use std::time::{Instant, SystemTime};
 
@@ -135,6 +135,8 @@ const ICON_CLOCK: [&str; 7] = [".###.", "#.#.#", "#.#.#", "#.###", "#...#", "#..
 const ICON_CHECK: [&str; 6] = [".......#", "......##", "#....##.", "##..##..", ".####...", "..##...."];
 const ICON_CLOSE: [&str; 7] = ["#.....#", "##...##", ".##.##.", "..###..", ".##.##.", "##...##", "#.....#"];
 const ICON_MIN: [&str; 7] = [".......", ".......", ".......", ".......", ".......", "#######", "#######"];
+/// Sürükleme tutamağı
+const GRIP: [&str; 9] = ["##.##", "##.##", ".....", ".....", "##.##", "##.##", ".....", ".....", "##.##"];
 /// Algiz ve Mannaz: bölüm başlıklarının işareti
 const RUNES: [[&str; 7]; 2] = [
     ["#.#.#", "#.#.#", ".###.", "..#..", "..#..", "..#..", "..#.."],
@@ -291,7 +293,23 @@ const ABOUT: [[[(&str, &str); 3]; 2]; 2] = [[
 
 enum Undo {
     Task(Task),
-    Note(Note),
+    /// Not ve listedeki eski yeri
+    Note(Note, usize),
+}
+
+/// Sıralaması kendi içinde değişen kutu grupları. Günler, gün numarasıyla anılır.
+const LATE: i64 = i64::MIN;
+const NOTES: i64 = i64::MIN + 1;
+const DONE: i64 = i64::MAX;
+
+/// Sürüklenen kutu.
+struct Drag {
+    list: i64,
+    id: u64,
+    /// İmlecin kutunun üst kenarına uzaklığı
+    grab: f32,
+    /// Kutunun imleçle birlikte duran yeri
+    ghost: Rect,
 }
 
 struct Panel {
@@ -318,6 +336,9 @@ struct Panel {
     aura_t: f32,
     styled: bool,
     focus_input: bool,
+    drag: Option<Drag>,
+    /// Bu karede çizilen kutular: grup, kayıt, yer
+    rows: Vec<(i64, u64, Rect)>,
     /// Bir sanat pikselinin boyu (nokta)
     p: f32,
 }
@@ -536,14 +557,15 @@ impl Kit {
         });
     }
     /// Kaydırılan satırın zemini: Huginn'de taş, Muninn'de parşömen.
-    fn row(&self, ui: &mut Ui, lit: bool, add: impl FnOnce(&mut Ui)) {
+    /// Sol kenarı boydan boya tutma yeridir; kutunun yerini ve tutamağı döner.
+    fn row(&self, ui: &mut Ui, lit: bool, grip: Id, held: bool, add: impl FnOnce(&mut Ui)) -> (Rect, Response) {
         let p = self.p;
         let bg = ui.painter().add(Shape::Noop);
         let m = |v: f32| (v * p) as i8;
         let margin = if self.i == 0 {
-            Margin { left: m(7.0), right: m(5.0), top: m(4.0), bottom: m(4.0) }
+            Margin { left: m(14.0), right: m(5.0), top: m(4.0), bottom: m(4.0) }
         } else {
-            Margin { left: m(8.0), right: m(8.0), top: m(8.0), bottom: m(8.0) }
+            Margin { left: m(14.0), right: m(8.0), top: m(8.0), bottom: m(8.0) }
         };
         let r = Frame::new().inner_margin(margin).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0 * p;
@@ -552,6 +574,20 @@ impl Kit {
         });
         let r = r.response.rect;
         ui.painter().set(bg, if self.i == 0 { tablet(r, lit, p) } else { scroll(r, p) });
+        let edge = if self.i == 0 { 0.0 } else { 6.0 };
+        let strip = Rect::from_min_max(r.min + vec2(0.0, edge * p), pos2(r.left() + 13.0 * p, r.bottom() - edge * p));
+        let resp = ui.interact(strip, grip, Sense::drag());
+        let at = pos2(r.left() + 5.0 * p, r.top() + ((r.height() / p - GRIP.len() as f32) / 2.0).round() * p);
+        let hot = held || resp.hovered();
+        let c = match (self.i, hot) {
+            (0, true) => self.s.accent_hi,
+            (0, false) => self.s.slab[1].lerp_to_gamma(self.s.ink_dim, 0.8),
+            (_, true) => hex(0x5b2f9e),
+            _ => hex(0x84623c),
+        };
+        ui.painter().add(bitmap(at, &GRIP, c, p));
+        let resp = if held { resp } else { resp.on_hover_text(tr("Sürükleyip sırala", "Drag to reorder")) };
+        (r, resp.on_hover_and_drag_cursor(if held { CursorIcon::Grabbing } else { CursorIcon::Grab }))
     }
 }
 
@@ -593,6 +629,8 @@ impl Panel {
             card_at: None,
             aura: None,
             aura_t: 0.0,
+            drag: None,
+            rows: vec![],
             styled: false,
             focus_input: !big,
             p,
@@ -677,9 +715,12 @@ impl Panel {
         }
 
         let mut open: Vec<Task> = self.data.tasks.iter().filter(|t| t.done.is_none()).cloned().collect();
-        open.sort_by_key(|t| (t.date, t.time.is_none(), t.time, t.id));
-        let done: Vec<Task> =
+        let group = |t: &Task| if t.date < today { LATE } else { t.date.num_days_from_ce() as i64 };
+        open.sort_by_key(|t| (group(t), t.order, t.date, t.time.is_none(), t.time, t.id));
+        let mut done: Vec<Task> =
             self.data.tasks.iter().filter(|t| t.done.is_some_and(|d| d.date() == today)).cloned().collect();
+        done.sort_by_key(|t| t.order);
+        self.rows.clear();
         ScrollArea::vertical().id_salt("gorevler").auto_shrink(false).show(ui, |ui| {
             if open.is_empty() && done.is_empty() {
                 ui.add_space(8.0 * p);
@@ -688,29 +729,116 @@ impl Panel {
             }
             let mut last = None;
             for t in &open {
-                let group = if t.date < today { tr("Gecikenler", "Overdue").to_string() } else { data::relative_day(t.date, today) };
-                if last.as_ref() != Some(&group) {
-                    k.section(ui, &group, if t.date < today { WARN } else { k.s.accent });
-                    last = Some(group);
+                let name = if t.date < today { tr("Gecikenler", "Overdue").to_string() } else { data::relative_day(t.date, today) };
+                if last.as_ref() != Some(&name) {
+                    k.section(ui, &name, if t.date < today { WARN } else { k.s.accent });
+                    last = Some(name);
                 }
-                self.task_row(ui, k, t, now);
+                self.task_row(ui, k, group(t), t, now);
             }
             if !done.is_empty() {
                 k.section(ui, tr("Bugün bitenler", "Done today"), k.s.dim);
                 for t in &done {
-                    self.task_row(ui, k, t, now);
+                    self.task_row(ui, k, DONE, t, now);
                 }
             }
+            self.settle(ui, k);
         });
     }
 
-    fn task_row(&mut self, ui: &mut Ui, k: Kit, t: &Task, now: NaiveDateTime) {
+    /// Sürüklenebilir kutu. Tutulan kutu imleçle gezer, eski yerinde boşluğu kalır.
+    fn drag_row(&mut self, ui: &mut Ui, k: Kit, lit: bool, list: i64, id: u64, add: impl FnOnce(&mut Self, &mut Ui)) {
+        let p = self.p;
+        let key = Id::new(("tutamak", id));
+        let held = self.drag.as_ref().is_some_and(|d| (d.list, d.id) == (list, id));
+        let rect = if held {
+            let layer = LayerId::new(Order::Tooltip, key);
+            let view = ui.clip_rect();
+            let b = UiBuilder::new().layer_id(layer);
+            let (r, _) = ui
+                .scope_builder(b, |ui| {
+                    ui.set_clip_rect(Rect::EVERYTHING);
+                    k.row(ui, lit, key, true, |ui| add(self, ui))
+                })
+                .inner;
+            ui.painter().add(slab(r, [k.s.field, BLACK, k.s.slab[2]], k.s.slab[2], p));
+            if let (Some(at), Some(d)) = (ui.ctx().pointer_interact_pos(), &mut self.drag) {
+                let top = (at.y - d.grab).min(view.bottom() - r.height()).max(view.top());
+                let dy = ((top - r.top()) / p).round() * p;
+                d.ghost = r.translate(vec2(0.0, dy));
+                ui.ctx().transform_layer_shapes(layer, emath::TSTransform::from_translation(vec2(0.0, dy)));
+            }
+            r
+        } else {
+            let (r, grip) = k.row(ui, lit, key, false, |ui| add(self, ui));
+            if grip.drag_started() {
+                let y = ui.input(|i| i.pointer.press_origin()).map_or(r.center().y, |o| o.y);
+                self.drag = Some(Drag { list, id, grab: y - r.top(), ghost: r });
+            }
+            r
+        };
+        self.rows.push((list, id, rect));
+    }
+
+    /// Liste çizildikten sonra: bırakılacak yeri gösterir, bırakılınca sırayı kaydeder.
+    fn settle(&mut self, ui: &mut Ui, k: Kit) {
+        let p = self.p;
+        let Some(d) = &self.drag else { return };
+        if (d.list == NOTES) != (k.i == 1) {
+            return;
+        }
+        let rows: Vec<(u64, Rect)> = self.rows.iter().filter(|r| r.0 == d.list).map(|r| (r.1, r.2)).collect();
+        let Some(from) = rows.iter().position(|r| r.0 == d.id) else {
+            // Kutu bu sırada silindi ya da tamamlandı.
+            self.drag = None;
+            return;
+        };
+        let (list, id, ghost) = (d.list, d.id, d.ghost);
+        let others: Vec<(u64, Rect)> = rows.iter().filter(|r| r.0 != id).copied().collect();
+        // Yön önemli: kutunun ön kenarı komşunun ortasını geçince yer değişir.
+        let to = others
+            .iter()
+            .enumerate()
+            .filter(|(n, (_, r))| if *n < from { ghost.top() > r.center().y } else { ghost.bottom() > r.center().y })
+            .count();
+        if to != from {
+            let gap = ui.spacing().item_spacing.y / 2.0;
+            let y = if to == 0 { others[0].1.top() - gap } else { others[to - 1].1.bottom() + gap };
+            let y = (y / p).round() * p;
+            let line = Rect::from_min_max(pos2(ghost.left(), y - p), pos2(ghost.right(), y + p));
+            ui.painter().add(fill(line, k.s.accent));
+            for x in [line.left(), line.right() - 4.0 * p] {
+                ui.painter().add(fill(Rect::from_min_size(pos2(x, y - 2.0 * p), Vec2::splat(4.0 * p)), k.s.accent_hi));
+            }
+        }
+        let (down, esc, at) = ui.input(|i| (i.pointer.primary_down(), i.key_pressed(Key::Escape), i.pointer.interact_pos()));
+        if esc || !down {
+            self.drag = None;
+            if !esc && to != from {
+                let mut ids: Vec<u64> = others.iter().map(|r| r.0).collect();
+                ids.insert(to, id);
+                self.change(|d| if list == NOTES { d.sort_notes(&ids) } else { d.sort_tasks(&ids) });
+            }
+            return;
+        }
+        // Kenara yaklaşınca liste kayar.
+        if let Some(at) = at {
+            let (view, edge) = (ui.clip_rect(), 16.0 * p);
+            let push = (view.top() + edge - at.y).max(0.0) - (at.y - view.bottom() + edge).max(0.0);
+            if push != 0.0 {
+                ui.scroll_with_delta(vec2(0.0, push.clamp(-edge, edge) * 0.4));
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
+    fn task_row(&mut self, ui: &mut Ui, k: Kit, list: i64, t: &Task, now: NaiveDateTime) {
         let done = t.done.is_some();
         let today = now.date();
-        k.row(ui, !done, |ui| {
+        self.drag_row(ui, k, !done, list, t.id, |me, ui| {
             ui.horizontal_top(|ui| {
                 if k.check(ui, done, &t.title) {
-                    self.change(|d| d.set_done(t.id, !done, now));
+                    me.change(|d| d.set_done(t.id, !done, now));
                 }
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
@@ -736,15 +864,15 @@ impl Panel {
                             ui.spacing_mut().item_spacing.x = 7.0 * k.p;
                             if k.link(ui, tr("Sil", "Delete")).clicked() {
                                 let id = t.id;
-                                if self.change(|d| d.tasks.retain(|x| x.id != id)) {
-                                    self.undo = Some((Undo::Task(t.clone()), Instant::now()));
+                                if me.change(|d| d.tasks.retain(|x| x.id != id)) {
+                                    me.undo = Some((Undo::Task(t.clone()), Instant::now()));
                                 }
                             }
                             if !done {
                                 let (label, to) =
                                     if t.date < today { (tr("Bugüne al", "To today"), today) } else { (tr("Ertesi güne", "Next day"), t.date + Duration::days(1)) };
                                 if k.link(ui, label).clicked() {
-                                    self.change(|d| d.move_to(t.id, to));
+                                    me.change(|d| d.move_to(t.id, to));
                                 }
                             }
                         });
@@ -800,6 +928,7 @@ impl Panel {
         done.sort_by(|a, b| b.0.cmp(&a.0));
         let yesterday = today - Duration::days(1);
         let summary = q.is_empty().then(|| self.yesterday(yesterday)).flatten();
+        self.rows.clear();
         ScrollArea::vertical().id_salt("hafiza").auto_shrink(false).show(ui, |ui| {
             if let Some(s) = summary {
                 k.section(ui, tr("Dün", "Yesterday"), k.s.accent);
@@ -818,7 +947,7 @@ impl Panel {
                 k.section(ui, tr("Notlar", "Notes"), k.s.accent);
             }
             for n in &notes {
-                k.row(ui, true, |ui| {
+                self.drag_row(ui, k, true, NOTES, n.id, |me, ui| {
                     ui.add(Label::new(RichText::new(&n.text).color(k.s.ink)).wrap().selectable(true));
                     ui.horizontal(|ui| {
                         let when = format!("{}, {}", data::relative_day(n.created.date(), today), data::clock(n.created.time()));
@@ -826,14 +955,16 @@ impl Panel {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if k.link(ui, tr("Sil", "Delete")).clicked() {
                                 let id = n.id;
-                                if self.change(|d| d.notes.retain(|x| x.id != id)) {
-                                    self.undo = Some((Undo::Note(n.clone()), Instant::now()));
+                                let at = me.data.notes.iter().position(|x| x.id == id).unwrap_or(0);
+                                if me.change(|d| d.notes.retain(|x| x.id != id)) {
+                                    me.undo = Some((Undo::Note(n.clone(), at), Instant::now()));
                                 }
                             }
                         });
                     });
                 });
             }
+            self.settle(ui, k);
             let mut last: Option<NaiveDate> = None;
             for (d, t) in &done {
                 if last != Some(d.date()) {
@@ -986,10 +1117,7 @@ impl Panel {
         if k.button(ui, tr("Geri al", "Undo"), true, true).clicked() {
             match self.undo.take().unwrap().0 {
                 Undo::Task(t) => self.change(|d| d.tasks.push(t)),
-                Undo::Note(n) => self.change(|d| {
-                    d.notes.push(n);
-                    d.notes.sort_by_key(|n| n.id);
-                }),
+                Undo::Note(n, at) => self.change(|d| d.notes.insert(at.min(d.notes.len()), n)),
             };
         }
         true
@@ -1389,7 +1517,7 @@ impl Panel {
         let live = if self.view == View::Main { 125 } else { 333 };
         let ms = if ctx.input(|i| i.focused) { live } else { 1000 };
         ctx.request_repaint_after(std::time::Duration::from_millis(ms));
-        if self.view != View::Main && ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if self.view != View::Main && self.drag.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         let now = data::now();
@@ -1449,6 +1577,22 @@ mod tests {
                 self.step(vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
             }
             self.step(vec![]);
+        }
+        /// `drop`: true bırakır, false Esc ile vazgeçer.
+        fn drag(&mut self, from: Pos2, to: Pos2, drop: bool) {
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            self.step(vec![Event::PointerMoved(from)]);
+            self.step(vec![button(from, true)]);
+            for n in 1..=6 {
+                self.step(vec![Event::PointerMoved(from + (to - from) * (n as f32 / 6.0))]);
+            }
+            assert!(self.p.drag.is_some(), "sürükleme başlamadı");
+            if !drop {
+                self.step(vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+            }
+            self.step(vec![button(to, false)]);
+            self.step(vec![]);
+            assert!(self.p.drag.is_none());
         }
         fn write(&mut self, text: &str) {
             self.step(vec![Event::Text(text.into())]);
@@ -1524,6 +1668,35 @@ mod tests {
         u.step(vec![]);
         assert!(u.find("Işık faturası").is_none());
 
+        // Sürükleyerek sıralama: ilk görev ikincinin altına, sonra Esc ile vazgeçme.
+        let mut u = Ui::new(View::Huginn);
+        let titles = |list: &Ui| {
+            let d = data::load().unwrap();
+            list.p.rows.iter().map(|r| d.tasks.iter().find(|t| t.id == r.1).unwrap().title.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(titles(&u), ["Şeker al", "Ödev", "Sınav"]);
+        let grip = |u: &Ui, n: usize| u.p.rows[n].2.left_center() + vec2(8.0, 0.0);
+        let (from, to) = (grip(&u, 0), grip(&u, 1));
+        u.drag(from, to, true);
+        assert_eq!(titles(&u), ["Ödev", "Şeker al", "Sınav"]);
+        u.drag(from, to, false);
+        assert_eq!(titles(&u), ["Ödev", "Şeker al", "Sınav"]);
+        // Başka günün altına bırakılan görev kendi gününde kalır.
+        let last = grip(&u, 2) + vec2(0.0, 60.0);
+        u.drag(from, last, true);
+        assert_eq!(titles(&u), ["Şeker al", "Ödev", "Sınav"]);
+        // Notlar; kalıcı mı diye yeni pencerede de bakılır.
+        data::update(|d| ["iki", "üç"].iter().for_each(|t| d.add_note(t, data::now()))).unwrap();
+        let mut u = Ui::new(View::Muninn);
+        let (from, to) = (grip(&u, 2), grip(&u, 0));
+        u.drag(from, to, true);
+        let texts = || data::load().unwrap().notes.iter().rev().map(|n| n.text.clone()).collect::<Vec<_>>();
+        assert_eq!(texts(), ["Işık faturası", "üç", "iki"]);
+        u.click("Sil");
+        u.click("Geri al");
+        assert_eq!(texts(), ["Işık faturası", "üç", "iki"]);
+        let mut u = Ui::new(View::Main);
+
         // Ayarlar ve odak
         u.click("Ayarlar");
         u.click("Büyük");
@@ -1560,6 +1733,8 @@ mod tests {
             ("bilgi", View::Main, Card::Info, false),
             ("h", View::Huginn, Card::None, false),
             ("m", View::Muninn, Card::None, false),
+            ("h_tut", View::Huginn, Card::None, false),
+            ("m_tut", View::Muninn, Card::None, false),
         ].map(|c| (l, c))) {
             data::update(|d| d.settings.lang = lang).unwrap();
             let size = window_size(view, p, f32::INFINITY) / p;
@@ -1574,8 +1749,18 @@ mod tests {
             (panel.settings, panel.card) = (settings, card);
             let mut tex = std::collections::HashMap::<TextureId, (ColorImage, bool)>::new();
             let mut out = None;
-            for n in 1..6 {
-                let o = ctx.run(input(n as f64 * 0.4), |c| panel.show(c));
+            for n in 1..11 {
+                let mut i = input(n as f64 * 0.4);
+                if name.ends_with("_tut") && n > 5 {
+                    // Bir kutuyu tutup aşağı sürüklerken
+                    let row = if view == View::Huginn { 1 } else { 0 };
+                    let at = panel.rows[row].2.left_center() + vec2(8.0, (n as f32 - 7.0).max(0.0) * 17.0);
+                    i.events.push(Event::PointerMoved(at));
+                    if n == 7 {
+                        i.events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+                    }
+                }
+                let o = ctx.run(i, |c| panel.show(c));
                 for (id, d) in &o.textures_delta.set {
                     let img = match &d.image {
                         ImageData::Color(c) => (**c).clone(),
