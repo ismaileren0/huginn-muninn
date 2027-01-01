@@ -312,6 +312,32 @@ struct Drag {
     ghost: Rect,
 }
 
+/// Yerinde düzenlenen görev ya da not.
+struct Edit {
+    id: u64,
+    note: bool,
+    text: String,
+    time: String,
+    date: NaiveDate,
+    /// Form yeni açıldı: imleç yazıya gider, kutu görünür alana kayar.
+    fresh: bool,
+}
+impl Edit {
+    fn task(t: &Task) -> Self {
+        let time = t.time.map_or(String::new(), |h| h.format("%H:%M").to_string());
+        Self { id: t.id, note: false, text: t.title.clone(), time, date: t.date, fresh: true }
+    }
+    fn note(n: &Note) -> Self {
+        Self { id: n.id, note: true, text: n.text.clone(), time: String::new(), date: n.created.date(), fresh: true }
+    }
+    fn time_ok(&self) -> bool {
+        self.time.trim().is_empty() || data::parse_time(&self.time).is_some()
+    }
+    fn valid(&self) -> bool {
+        !self.text.trim().is_empty() && self.time_ok()
+    }
+}
+
 struct Panel {
     view: View,
     data: Data,
@@ -337,6 +363,7 @@ struct Panel {
     styled: bool,
     focus_input: bool,
     drag: Option<Drag>,
+    edit: Option<Edit>,
     /// Bu karede çizilen kutular: grup, kayıt, yer
     rows: Vec<(i64, u64, Rect)>,
     /// Bir sanat pikselinin boyu (nokta)
@@ -630,6 +657,7 @@ impl Panel {
             aura: None,
             aura_t: 0.0,
             drag: None,
+            edit: None,
             rows: vec![],
             styled: false,
             focus_input: !big,
@@ -665,6 +693,72 @@ impl Panel {
                 false
             }
         }
+    }
+
+    // ---- Düzenleme ----
+
+    fn save_edit(&mut self, e: &Edit, now: NaiveDateTime) -> bool {
+        e.valid()
+            && self.change(|d| {
+                if e.note {
+                    d.edit_note(e.id, &e.text);
+                } else {
+                    d.edit_task(e.id, &e.text, e.date, data::parse_time(&e.time), now);
+                }
+            })
+    }
+    /// Başka bir kutu düzenleniyorsa yazılanlar kaybolmasın diye önce o kaydedilir.
+    fn start_edit(&mut self, e: Edit, now: NaiveDateTime) {
+        if let Some(old) = self.edit.take() {
+            self.save_edit(&old, now);
+        }
+        self.edit = Some(e);
+    }
+    /// Kutu bu kayıt için düzenleme formuna dönüştüyse true.
+    fn edit_form(&mut self, ui: &mut Ui, k: Kit, id: u64, when: bool, now: NaiveDateTime) -> bool {
+        let Some(mut e) = self.edit.take_if(|e| e.id == id) else { return false };
+        let (p, today) = (self.p, now.date());
+        let enter = |ui: &Ui| ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
+        let (mut save, mut cancel) = (false, false);
+        let form = ui.push_id(("duzenle", id), |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0 * p;
+            let w = ui.available_width();
+            let r = k.field(ui, &mut e.text, "", w, if e.note { 2 } else { 1 }, k.s.text);
+            if e.fresh {
+                r.request_focus();
+            }
+            save |= (if e.note { r.has_focus() } else { r.lost_focus() }) && enter(ui);
+            if when {
+                ui.horizontal(|ui| {
+                    if k.button(ui, "‹", false, e.date > today).on_hover_text(tr("Önceki gün", "Previous day")).clicked() {
+                        e.date -= Duration::days(1);
+                    }
+                    let near = (-1..2).contains(&(e.date - today).num_days());
+                    let name = if near { data::relative_day(e.date, today) } else { data::short_day(e.date) };
+                    ui.add_sized([56.0 * p, 17.0 * p], Label::new(RichText::new(name).color(k.s.ink)));
+                    if k.button(ui, "›", false, true).on_hover_text(tr("Sonraki gün", "Next day")).clicked() {
+                        e.date = (e.date + Duration::days(1)).max(today);
+                    }
+                    let c = if e.time_ok() { k.s.text } else { WARN };
+                    let t = k.field(ui, &mut e.time, tr("Saat", "Time"), 40.0 * p, 1, c);
+                    save |= t.lost_focus() && enter(ui);
+                });
+                if !e.time_ok() {
+                    ui.label(RichText::new(tr("Saati 14:30 gibi yaz.", "Write the time like 14:30.")).color(WARN));
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                save |= k.button(ui, tr("Kaydet", "Save"), true, e.valid()).clicked();
+                cancel = k.button(ui, tr("Vazgeç", "Cancel"), false, true).on_hover_text("Esc").clicked();
+            });
+        });
+        if std::mem::take(&mut e.fresh) {
+            ui.scroll_to_rect(form.response.rect.expand(8.0 * p), None);
+        }
+        if !(cancel || save && self.save_edit(&e, now)) {
+            self.edit = Some(e);
+        }
+        true
     }
 
     // ---- Huginn ----
@@ -835,7 +929,32 @@ impl Panel {
     fn task_row(&mut self, ui: &mut Ui, k: Kit, list: i64, t: &Task, now: NaiveDateTime) {
         let done = t.done.is_some();
         let today = now.date();
+        let days = if done { 0 } else { (today - t.first_date).num_days() };
+        // Küçük pencerede saat, gecikme ve eylemler tek satıra sığmaz.
+        let tight = self.view != View::Main && !done && days > 0 && t.due().is_some();
+        let links = |me: &mut Self, ui: &mut Ui| {
+            ui.spacing_mut().item_spacing.x = 5.0 * k.p;
+            if k.link(ui, tr("Sil", "Delete")).clicked() {
+                let id = t.id;
+                if me.change(|d| d.tasks.retain(|x| x.id != id)) {
+                    me.undo = Some((Undo::Task(t.clone()), Instant::now()));
+                }
+            }
+            if k.link(ui, tr("Düzenle", "Edit")).clicked() {
+                me.start_edit(Edit::task(t), now);
+            }
+            if !done {
+                let (label, to) =
+                    if t.date < today { (tr("Bugüne al", "To today"), today) } else { (tr("Ertesi güne", "Next day"), t.date + Duration::days(1)) };
+                if k.link(ui, label).clicked() {
+                    me.change(|d| d.move_to(t.id, to));
+                }
+            }
+        };
         self.drag_row(ui, k, !done, list, t.id, |me, ui| {
+            if me.edit_form(ui, k, t.id, !done, now) {
+                return;
+            }
             ui.horizontal_top(|ui| {
                 if k.check(ui, done, &t.title) {
                     me.change(|d| d.set_done(t.id, !done, now));
@@ -855,28 +974,17 @@ impl Panel {
                                 ui.painter().add(bitmap(r.min + vec2(0.0, 2.0) * k.p, &ICON_CLOCK, c, k.p));
                                 ui.label(RichText::new(data::clock(d.time())).color(c));
                             }
-                            let days = (today - t.first_date).num_days();
                             if days > 0 {
                                 ui.label(k.dim(if en() { format!("{days} day{} late", if days == 1 { "" } else { "s" }) } else { format!("{days} gündür") }));
                             }
                         }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 7.0 * k.p;
-                            if k.link(ui, tr("Sil", "Delete")).clicked() {
-                                let id = t.id;
-                                if me.change(|d| d.tasks.retain(|x| x.id != id)) {
-                                    me.undo = Some((Undo::Task(t.clone()), Instant::now()));
-                                }
-                            }
-                            if !done {
-                                let (label, to) =
-                                    if t.date < today { (tr("Bugüne al", "To today"), today) } else { (tr("Ertesi güne", "Next day"), t.date + Duration::days(1)) };
-                                if k.link(ui, label).clicked() {
-                                    me.change(|d| d.move_to(t.id, to));
-                                }
-                            }
-                        });
+                        if !tight {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| links(me, ui));
+                        }
                     });
+                    if tight {
+                        ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| links(me, ui)));
+                    }
                 });
             });
         });
@@ -917,7 +1025,10 @@ impl Panel {
         }
 
         let q = fold(self.search.trim());
-        let notes: Vec<Note> = self.data.notes.iter().rev().filter(|n| fold(&n.text).contains(&q)).cloned().collect();
+        // Düzenlenen not aramaya uymasa da ekranda kalır.
+        let editing = self.edit.as_ref().map(|e| e.id);
+        let notes: Vec<Note> =
+            self.data.notes.iter().rev().filter(|n| editing == Some(n.id) || fold(&n.text).contains(&q)).cloned().collect();
         let mut done: Vec<(NaiveDateTime, String)> = self
             .data
             .tasks
@@ -948,17 +1059,24 @@ impl Panel {
             }
             for n in &notes {
                 self.drag_row(ui, k, true, NOTES, n.id, |me, ui| {
+                    if me.edit_form(ui, k, n.id, false, now) {
+                        return;
+                    }
                     ui.add(Label::new(RichText::new(&n.text).color(k.s.ink)).wrap().selectable(true));
                     ui.horizontal(|ui| {
                         let when = format!("{}, {}", data::relative_day(n.created.date(), today), data::clock(n.created.time()));
                         ui.label(RichText::new(when).color(k.s.ink_dim));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0 * k.p;
                             if k.link(ui, tr("Sil", "Delete")).clicked() {
                                 let id = n.id;
                                 let at = me.data.notes.iter().position(|x| x.id == id).unwrap_or(0);
                                 if me.change(|d| d.notes.retain(|x| x.id != id)) {
                                     me.undo = Some((Undo::Note(n.clone(), at), Instant::now()));
                                 }
+                            }
+                            if k.link(ui, tr("Düzenle", "Edit")).clicked() {
+                                me.start_edit(Edit::note(n), now);
                             }
                         });
                     });
@@ -1517,7 +1635,8 @@ impl Panel {
         let live = if self.view == View::Main { 125 } else { 333 };
         let ms = if ctx.input(|i| i.focused) { live } else { 1000 };
         ctx.request_repaint_after(std::time::Duration::from_millis(ms));
-        if self.view != View::Main && self.drag.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) {
+        // Esc sırayla: sürüklemeyi bırakır, düzenlemeden çıkar, küçük pencereyi kapatır.
+        if self.drag.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) && self.edit.take().is_none() && self.view != View::Main {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         let now = data::now();
@@ -1597,9 +1716,12 @@ mod tests {
         fn write(&mut self, text: &str) {
             self.step(vec![Event::Text(text.into())]);
         }
-        fn enter(&mut self) {
-            self.step(vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        fn key(&mut self, key: Key) {
+            self.step(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
             self.step(vec![]);
+        }
+        fn enter(&mut self) {
+            self.key(Key::Enter);
         }
     }
 
@@ -1695,6 +1817,43 @@ mod tests {
         u.click("Sil");
         u.click("Geri al");
         assert_eq!(texts(), ["Işık faturası", "üç", "iki"]);
+
+        // Not düzenleme: Enter kaydeder, Esc vazgeçer ve pencere açık kalır; boş kaydedilmez.
+        u.click("Düzenle");
+        u.write(" ödendi");
+        u.enter();
+        assert_eq!(texts(), ["Işık faturası ödendi", "üç", "iki"]);
+        u.click("Düzenle");
+        u.write(" mi");
+        u.key(Key::Escape);
+        assert!(u.find("Kaydet").is_none());
+        assert_eq!(texts()[0], "Işık faturası ödendi");
+        u.click("Düzenle");
+        u.p.edit.as_mut().unwrap().text = "  ".into();
+        u.enter();
+        u.click("Vazgeç");
+        assert_eq!(texts()[0], "Işık faturası ödendi");
+        // Görev düzenleme: yazı, gün ve saat; hatalı saat kaydedilmez.
+        let mut u = Ui::new(View::Huginn);
+        u.click("Düzenle");
+        u.write(" ve çay");
+        let id = u.p.edit.as_ref().unwrap().id;
+        u.p.edit.as_mut().unwrap().time = "99".into();
+        u.step(vec![]);
+        u.click("Kaydet");
+        assert!(u.p.edit.is_some());
+        let e = u.p.edit.as_mut().unwrap();
+        (e.time, e.date) = ("8.15".into(), e.date + Duration::days(1));
+        u.step(vec![]);
+        u.click("Kaydet");
+        let d = data::load().unwrap();
+        let t = d.tasks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!((t.title.as_str(), t.time, t.date), ("Şeker al ve çay", data::parse_time("8:15"), data::now().date() + Duration::days(1)));
+        // Başka kutuya geçince yarım kalan düzenleme kaydedilir.
+        u.click("Düzenle");
+        u.write("ler");
+        u.click("Düzenle");
+        assert!(data::load().unwrap().tasks.iter().any(|t| t.title == "Ödevler"));
         let mut u = Ui::new(View::Main);
 
         // Ayarlar ve odak
@@ -1735,6 +1894,9 @@ mod tests {
             ("m", View::Muninn, Card::None, false),
             ("h_tut", View::Huginn, Card::None, false),
             ("m_tut", View::Muninn, Card::None, false),
+            ("ana_duz", View::Main, Card::None, false),
+            ("h_duz", View::Huginn, Card::None, false),
+            ("m_duz", View::Muninn, Card::None, false),
         ].map(|c| (l, c))) {
             data::update(|d| d.settings.lang = lang).unwrap();
             let size = window_size(view, p, f32::INFINITY) / p;
@@ -1747,6 +1909,11 @@ mod tests {
             let _ = ctx.run(input(0.0), |_| {});
             let mut panel = Panel::new(&ctx, view, K);
             (panel.settings, panel.card) = (settings, card);
+            if name.ends_with("_duz") {
+                let d = &panel.data;
+                let t = d.tasks.iter().find(|t| t.date == data::now().date() && t.done.is_none());
+                panel.edit = Some(if view == View::Muninn { Edit::note(d.notes.last().unwrap()) } else { Edit::task(t.unwrap()) });
+            }
             let mut tex = std::collections::HashMap::<TextureId, (ColorImage, bool)>::new();
             let mut out = None;
             for n in 1..11 {

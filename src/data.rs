@@ -177,6 +177,32 @@ impl Data {
             t.nudged = None;
         }
     }
+    /// Yalnızca yazı değişirse hatırlatmaya ve ertelemeye dokunulmaz.
+    pub fn edit_task(&mut self, id: u64, title: &str, date: NaiveDate, time: Option<NaiveTime>, now: NaiveDateTime) {
+        let Some(t) = self.task_mut(id) else { return };
+        t.title = title.trim().into();
+        if (t.date, t.time) == (date, time) {
+            return;
+        }
+        if date != t.date {
+            // Günü gelmemiş görevin gününü değiştirmek erteleme sayılmaz.
+            if t.first_date > now.date() || date < t.first_date {
+                t.first_date = date;
+            } else if date > t.date {
+                t.postponed += 1;
+            }
+            t.order = UNSORTED;
+        }
+        (t.date, t.time) = (date, time);
+        t.snooze = None;
+        t.nudged = None;
+        t.stage = if t.due().is_some_and(|d| d <= now) { 3 } else { 0 };
+    }
+    pub fn edit_note(&mut self, id: u64, text: &str) {
+        if let Some(n) = self.notes.iter_mut().find(|n| n.id == id) {
+            n.text = text.trim().into();
+        }
+    }
     /// Ekranda yukarıdan aşağı görünen sırayı kaydeder.
     pub fn sort_tasks(&mut self, ids: &[u64]) {
         for (n, id) in ids.iter().enumerate() {
@@ -439,6 +465,30 @@ mod tests {
         assert_eq!(d.tasks[0].postponed, 1);
         d.set_done(id, true, at(25, 14, 12));
         assert_eq!(d.next_alert(at(25, 14, 12)), None);
+    }
+    #[test]
+    fn duzenleme() {
+        let mut d = Data::default();
+        let day = |n| at(n, 0, 0).date();
+        let id = d.add_task("rapor", day(25), parse_time("14:00"), at(25, 9, 0));
+        d.mark_alert(id, Who::Huginn, at(25, 14, 0));
+        d.snooze(id, at(25, 14, 1));
+        // Yazı değişince erteleme durur.
+        d.edit_task(id, " rapor taslağı ", day(25), parse_time("14:00"), at(25, 14, 2));
+        assert_eq!(d.tasks[0].title, "rapor taslağı");
+        assert_eq!(d.next_alert(at(25, 14, 11)), Some((id, Who::Huginn)));
+        // Saat değişince yeni saatte çalar; geçmiş saat çalmaz.
+        d.edit_task(id, "rapor", day(25), parse_time("16:00"), at(25, 14, 2));
+        assert_eq!(d.next_alert(at(25, 15, 59)), None);
+        assert_eq!(d.next_alert(at(25, 16, 0)), Some((id, Who::Huginn)));
+        d.edit_task(id, "rapor", day(25), parse_time("13:00"), at(25, 14, 2));
+        assert_eq!(d.next_alert(at(25, 14, 3)), None);
+        // Bugünün işini ileri almak ertelemedir, gelecekteki günü düzeltmek değildir.
+        d.edit_task(id, "rapor", day(26), None, at(25, 14, 2));
+        assert_eq!((d.tasks[0].postponed, d.tasks[0].first_date), (2, day(25)));
+        let id = d.add_task("gezi", day(28), None, at(25, 9, 0));
+        d.edit_task(id, "gezi", day(30), None, at(25, 9, 0));
+        assert_eq!((d.tasks[1].postponed, d.tasks[1].first_date), (0, day(30)));
     }
     #[test]
     fn eski_ve_gecmis_gorevler_calmaz() {
