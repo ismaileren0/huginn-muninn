@@ -21,6 +21,8 @@ Windows görev çubuğuna tüneyen iki piksel kuzgunla görev ve not takibi. Adl
 - Görevine saat verirsen vakti gelince hatırlatır. 10 dakika erteleyebilirsin.
 - Görev ve notları sol kenarlarındaki noktalı yerden tutup sürükleyerek sıralarsın.
 - Yazdığın görevi ya da notu **Düzenle** ile sonradan değiştirirsin; görevin gününü ve saatini de.
+- Her göreve 10 ile 50 arasında **Odin puanı** verirsin. Gününde bitirirsen puanı kazanırsın, günü geçen iş 10 puan götürür.
+- **Zamanlayıcı** ile çalışma (15 dakikadan 2 saate) ve mola (5 ile 30 dakika) döngüsü kurarsın. Süre dolunca iki kuzgun birlikte haber verir; istediğinde ara verir ya da bitirirsin.
 - 25 dakikalık odaklanma başlatınca kuşlar uçup gider, süre dolunca döner.
 - Tam ekran uygulamalarda gizlenir.
 - Arayüz ve kuşlar Türkçe ya da İngilizce konuşur: **Ayarlar → Dil / Language**.
@@ -69,6 +71,8 @@ A task and note tracker with two pixel ravens that perch on your Windows taskbar
 - Give a task a time and you get a reminder. You can snooze it for 10 minutes.
 - Drag tasks and notes by the dotted handle on their left edge to reorder them.
 - Change a task or a note later with **Edit**, including the day and time of a task.
+- Give each task 10 to 50 **Odin points**. Finish it on its day to earn them; a task that misses its day costs 10 points.
+- Use the **Timer** to cycle between work (15 minutes to 2 hours) and breaks (5 to 30 minutes). Both ravens tell you when time is up, and you can pause or end it whenever you want.
 - Start a 25 minute focus session and the ravens fly away until time is up.
 - The ravens hide while a full screen app is open.
 - The app and the ravens speak Turkish or English: **Settings → Language / Dil**. The screenshots above are in Turkish.

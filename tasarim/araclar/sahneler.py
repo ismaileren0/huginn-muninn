@@ -112,7 +112,7 @@ def save(name, frames): Image.fromarray(np.vstack(frames)).quantize(224,dither=0
 if __name__ == '__main__':
     H, M = hero(215,45,695,465), hero(845,45,1330,465)
     print(H.shape, M.shape)
-    save('h_buyuk',[night(275,96,f,H,275-H.shape[1]-14,6) for f in range(FR)])
+    save('h_buyuk',[night(275,96,f,H,275-H.shape[1]-74,6) for f in range(FR)])
     save('m_buyuk',[archive(275,96,f,M,275-M.shape[1]-6,6) for f in range(FR)])
     h, m = sprite(0,0), sprite(1,13)[:, ::-1]
     save('h_kucuk',[night(232,74,f,h,232-h.shape[1]-26,None) for f in range(FR)])

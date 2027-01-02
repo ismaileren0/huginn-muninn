@@ -61,6 +61,8 @@ const ARCHIVE: Skin = Skin {
     ink: hex(0x3b2416),
     ink_dim: hex(0x6b4a2c),
 };
+/// Odin'in altını: çizgi, ışık, gölge, zemin
+const GOLD: [Color32; 4] = [hex(0xffd23a), hex(0xfff0a0), hex(0xa8700f), hex(0x1c1203)];
 const PAPER: [Color32; 3] = [hex(0xdcc39a), hex(0xf5e6c3), hex(0x9c7a50)];
 
 /// 1 sanat pikselinin nokta cinsinden boyu; ekranda hep tam sayı piksele denk gelir.
@@ -133,6 +135,7 @@ fn scroll(r: Rect, p: f32) -> Shape {
 
 const ICON_CLOCK: [&str; 7] = [".###.", "#.#.#", "#.#.#", "#.###", "#...#", "#...#", ".###."];
 const ICON_CHECK: [&str; 6] = [".......#", "......##", "#....##.", "##..##..", ".####...", "..##...."];
+const ICON_POINT: [&str; 7] = ["...#...", "..#.#..", ".#.#.#.", "#.###.#", ".#.#.#.", "..#.#..", "...#..."];
 const ICON_CLOSE: [&str; 7] = ["#.....#", "##...##", ".##.##.", "..###..", ".##.##.", "##...##", "#.....#"];
 const ICON_MIN: [&str; 7] = [".......", ".......", ".......", ".......", ".......", "#######", "#######"];
 /// Sürükleme tutamağı
@@ -319,16 +322,17 @@ struct Edit {
     text: String,
     time: String,
     date: NaiveDate,
+    points: u8,
     /// Form yeni açıldı: imleç yazıya gider, kutu görünür alana kayar.
     fresh: bool,
 }
 impl Edit {
     fn task(t: &Task) -> Self {
         let time = t.time.map_or(String::new(), |h| h.format("%H:%M").to_string());
-        Self { id: t.id, note: false, text: t.title.clone(), time, date: t.date, fresh: true }
+        Self { id: t.id, note: false, text: t.title.clone(), time, date: t.date, points: t.points, fresh: true }
     }
     fn note(n: &Note) -> Self {
-        Self { id: n.id, note: true, text: n.text.clone(), time: String::new(), date: n.created.date(), fresh: true }
+        Self { id: n.id, note: true, text: n.text.clone(), time: String::new(), date: n.created.date(), points: 0, fresh: true }
     }
     fn time_ok(&self) -> bool {
         self.time.trim().is_empty() || data::parse_time(&self.time).is_some()
@@ -346,6 +350,9 @@ struct Panel {
     title: String,
     time: String,
     day: i64,
+    points: u8,
+    /// Zamanlayıcı ayarları açık mı
+    timer: bool,
     note: String,
     search: String,
     settings: bool,
@@ -355,6 +362,8 @@ struct Panel {
     walls: [TextureHandle; 2],
     /// Hikâye parşömeni ve bilgi kartındaki portreler
     faces: [TextureHandle; 2],
+    /// Puan tablosu ve puan çubuğunun başı
+    odin: [TextureHandle; 2],
     card: Card,
     /// Kartın açıldığı an; açılma hareketi buradan hesaplanır.
     card_at: Option<f64>,
@@ -413,7 +422,7 @@ pub fn run(view: View, anchor: Option<(i32, i32)>) {
 const AURA: f32 = 16.0;
 
 fn window_size(view: View, p: f32, room: f32) -> Vec2 {
-    let (size, slack) = if view == View::Main { (vec2(550.0, 400.0) + Vec2::splat(2.0 * AURA), 4.0) } else { (vec2(232.0, 300.0), 16.0) };
+    let (size, slack) = if view == View::Main { (vec2(550.0, 400.0) + Vec2::splat(2.0 * AURA), 4.0) } else { (vec2(232.0, 340.0), 16.0) };
     vec2(size.x * p, (size.y * p).min(room - slack))
 }
 
@@ -618,6 +627,62 @@ impl Kit {
     }
 }
 
+/// Odin'in parlak sarı puan çubuğu: 10 ile 50 arası, beşer beşer.
+fn score_bar(ui: &mut Ui, p: f32, head: &TextureHandle, v: &mut u8, id: &str) -> Response {
+    let (lo, hi) = (*data::POINTS.start() as f32, *data::POINTS.end() as f32);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0 * p), Sense::hover());
+    let resp = ui.interact(r, ui.id().with(id), Sense::click_and_drag());
+    let bar = Rect::from_min_max(r.min + vec2(28.0, 13.0) * p, pos2(r.right() - 2.0 * p, r.top() + 26.0 * p));
+    let (x0, x1) = (bar.left() + 22.0 * p, bar.right() - 16.0 * p);
+    if let Some(at) = resp.interact_pointer_pos() {
+        let t = ((at.x - x0) / (x1 - x0)).clamp(0.0, 1.0);
+        *v = ((lo + t * (hi - lo)) / 5.0).round() as u8 * 5;
+    }
+    let x = |n: f32| r.left() + ((x0 + (n - lo) / (hi - lo) * (x1 - x0) - r.left()) / p).round() * p;
+    let paint = ui.painter();
+    let px = |x: f32, y: f32, w: f32, h: f32, c| fill(Rect::from_min_size(pos2(x, y), vec2(w, h) * p), c);
+    // Gövde: iki parlak çizgi arasında koyu kehribar yuva
+    let wide = bar.width() / p;
+    paint.add(fill(bar, GOLD[3]));
+    let now = x(*v as f32);
+    let hot = resp.hovered() || resp.dragged();
+    let full = Rect::from_min_max(bar.min + vec2(0.0, 3.0) * p, pos2(now, bar.bottom() - 3.0 * p));
+    paint.add(fill(full, hex(0xe0a21c)));
+    paint.add(fill(Rect::from_min_size(full.min, vec2(full.width(), 2.0 * p)), GOLD[0]));
+    for (y, c) in [(0.0, GOLD[0]), (1.0, GOLD[0]), (2.0, GOLD[2]), (10.0, GOLD[2]), (11.0, GOLD[0]), (12.0, GOLD[0])] {
+        paint.add(px(bar.left(), bar.top() + y * p, wide, 1.0, c));
+    }
+    // Sağ uçtaki kırık başlık
+    for (dx, y, h) in [(-3.0, -2.0, 4.0), (-1.0, 0.0, 4.0), (1.0, 3.0, 7.0), (-1.0, 9.0, 4.0), (-3.0, 11.0, 4.0)] {
+        paint.add(px(bar.right() + (dx - 1.0) * p, bar.top() + y * p, 2.0, h, GOLD[0]));
+    }
+    let label = |n: u8, c| {
+        let g = paint.layout_no_wrap(n.to_string(), FontId::proportional(11.0 * p), c);
+        let at = pos2(x(n as f32) - (g.size().x / p / 2.0).floor() * p, r.top() + 27.0 * p);
+        paint.galley(at, g, c);
+    };
+    for n in (10..=50).step_by(10) {
+        paint.add(px(x(n as f32), bar.top() + 3.0 * p, 1.0, 9.0, GOLD[0]));
+        paint.add(px(x(n as f32) - p, bar.top() + 6.0 * p, 3.0, 2.0, GOLD[0]));
+        if n != *v {
+            label(n, hex(0xc08a24));
+        }
+    }
+    label(*v, GOLD[1]);
+    // Seçilen yerdeki parlak taş
+    for (d, h) in [(0.0f32, 15.0f32), (1.0, 11.0), (2.0, 7.0), (3.0, 3.0)] {
+        for d in [-d, d] {
+            paint.add(px(now + d * p, bar.top() + (6.5 - h / 2.0).round() * p, 1.0, h, if hot || d == 0.0 { GOLD[1] } else { GOLD[0] }));
+        }
+    }
+    let g = paint.layout_no_wrap(format!("{}: {v}", tr("ODİN PUANI", "ODIN POINTS")), FontId::proportional(11.0 * p), GOLD[0]);
+    paint.galley(pos2(bar.left() + 14.0 * p, r.top()), g, GOLD[0]);
+    let size = Vec2::from(head.size().map(|n| n as f32)) * p;
+    paint.image(head.id(), Rect::from_min_size(r.min, size), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+    resp.widget_info(|| WidgetInfo::slider(true, *v as f64, "puan"));
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 impl Panel {
     /// `ppp`: ekran ölçeği. Pencere açılmadan egui bunu bilmez, o yüzden dışarıdan gelir.
     fn new(ctx: &Context, view: View, ppp: f32) -> Self {
@@ -638,6 +703,8 @@ impl Panel {
             title: String::new(),
             time: String::new(),
             day: 0,
+            points: *data::POINTS.start(),
+            timer: false,
             note: String::new(),
             search: String::new(),
             settings: std::env::args().nth(2).as_deref() == Some("ayarlar"),
@@ -651,6 +718,10 @@ impl Panel {
             faces: [
                 texture(ctx, "hk", include_bytes!("../assets/ui/h_kart.png"), near),
                 texture(ctx, "mk", include_bytes!("../assets/ui/m_kart.png"), near),
+            ],
+            odin: [
+                texture(ctx, "odin", include_bytes!("../assets/ui/odin.png"), near),
+                texture(ctx, "odin_k", include_bytes!("../assets/ui/odin_kucuk.png"), near),
             ],
             card: Card::None,
             card_at: None,
@@ -704,6 +775,9 @@ impl Panel {
                     d.edit_note(e.id, &e.text);
                 } else {
                     d.edit_task(e.id, &e.text, e.date, data::parse_time(&e.time), now);
+                    if d.tasks.iter().any(|t| t.id == e.id && t.done.is_none()) {
+                        d.set_points(e.id, e.points);
+                    }
                 }
             })
     }
@@ -746,6 +820,9 @@ impl Panel {
                 if !e.time_ok() {
                     ui.label(RichText::new(tr("Saati 14:30 gibi yaz.", "Write the time like 14:30.")).color(WARN));
                 }
+            }
+            if when && self.data.tasks.iter().any(|t| t.id == id && !t.missed) {
+                score_bar(ui, p, &self.odin[1], &mut e.points, "puan_duzenle");
             }
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 save |= k.button(ui, tr("Kaydet", "Save"), true, e.valid()).clicked();
@@ -794,11 +871,19 @@ impl Panel {
         if !time_ok {
             ui.label(RichText::new(tr("Saati 14:30 gibi yaz.", "Write the time like 14:30.")).color(WARN));
         }
+        // Küçük pencerede yer dar: çubuk yazmaya başlayınca gelir.
+        if self.view == View::Main || !self.title.trim().is_empty() {
+            let r = score_bar(ui, p, &self.odin[1], &mut self.points, "puan");
+            // Puan seçince imleç yazıya döner, Enter yine ekler.
+            self.focus_input |= r.drag_stopped() || r.clicked();
+        }
         if add && time_ok && !self.title.trim().is_empty() {
-            let (title, time) = (self.title.clone(), data::parse_time(&self.time));
+            let (title, time, points) = (self.title.clone(), data::parse_time(&self.time), self.points);
             if self.change(|d| {
-                d.add_task(&title, day, time, now);
+                let id = d.add_task(&title, day, time, now);
+                d.set_points(id, points);
             }) {
+                self.points = *data::POINTS.start();
                 self.title.clear();
                 self.time.clear();
                 self.day = 0;
@@ -807,6 +892,8 @@ impl Panel {
         if add {
             self.focus_input = true;
         }
+
+        self.timer_ui(ui, k, now);
 
         let mut open: Vec<Task> = self.data.tasks.iter().filter(|t| t.done.is_none()).cloned().collect();
         let group = |t: &Task| if t.date < today { LATE } else { t.date.num_days_from_ce() as i64 };
@@ -947,7 +1034,10 @@ impl Panel {
                 let (label, to) =
                     if t.date < today { (tr("Bugüne al", "To today"), today) } else { (tr("Ertesi güne", "Next day"), t.date + Duration::days(1)) };
                 if k.link(ui, label).clicked() {
-                    me.change(|d| d.move_to(t.id, to));
+                    me.change(|d| {
+                        d.settle(now);
+                        d.move_to(t.id, to);
+                    });
                 }
             }
         };
@@ -967,6 +1057,14 @@ impl Panel {
                     }
                     ui.add(Label::new(s).wrap());
                     ui.horizontal(|ui| {
+                        if !t.missed {
+                            let (r, _) = ui.allocate_exact_size(vec2(7.0, 11.0) * k.p, Sense::hover());
+                            ui.painter().add(bitmap(r.min + vec2(0.0, 2.0) * k.p, &ICON_POINT, if done { GOLD[2] } else { GOLD[0] }, k.p));
+                            let n = t.earned.unwrap_or(t.points as i64);
+                            if t.earned.is_some() || !done {
+                                ui.label(RichText::new(if done { format!("+{n}") } else { n.to_string() }).color(GOLD[0]));
+                            }
+                        }
                         if !done {
                             if let Some(d) = t.due() {
                                 let c = if d < now { WARN } else { k.s.accent };
@@ -990,7 +1088,80 @@ impl Panel {
         });
     }
 
+    /// Zamanlayıcı: kapalıyken süre seçimi, çalışırken geri sayım.
+    fn timer_ui(&mut self, ui: &mut Ui, k: Kit, now: NaiveDateTime) {
+        if let Some(t) = self.data.timer.clone() {
+            let s = t.left(now);
+            let clock = if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) };
+            let (name, c) = match (t.paused.is_some(), t.resting) {
+                (true, _) => (tr("Ara verildi", "Paused"), k.s.dim),
+                (_, true) => (tr("Mola", "Break"), k.s.accent),
+                _ => (tr("Çalışma", "Work"), GOLD[0]),
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(name).color(c));
+                ui.label(RichText::new(clock).color(k.s.text));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if k.button(ui, tr("Bitir", "End"), false, true).on_hover_text(tr("Döngüyü bitirir.", "Ends the cycle.")).clicked() {
+                        self.change(|d| d.timer = None);
+                        self.timer = false;
+                    }
+                    let go = t.paused.is_some();
+                    if k.button(ui, if go { tr("Devam et", "Resume") } else { tr("Ara ver", "Pause") }, go, true).clicked() {
+                        self.change(|d| d.toggle_timer(now));
+                    }
+                });
+            });
+            return;
+        }
+        if !self.timer {
+            return;
+        }
+        let (mut work, mut rest) = self.data.timer_last.unwrap_or((60, 10));
+        let was = (work, rest);
+        let name = |m: i64| match m {
+            0 => tr("Yok", "None").to_string(),
+            90 => tr("1.30", "1:30").into(),
+            m if m % 60 == 0 => format!("{} {}", m / 60, tr("sa", "h")),
+            m => m.to_string(),
+        };
+        for (label, list, v) in [(tr("Çalışma", "Work"), data::WORKS, &mut work), (tr("Mola", "Break"), data::RESTS, &mut rest)] {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(38.0, 17.0) * self.p, Sense::hover());
+                let g = ui.painter().layout_no_wrap(label.into(), FontId::proportional(11.0 * self.p), k.s.dim);
+                ui.painter().galley(r.min + vec2(0.0, 3.0 * self.p), g, k.s.dim);
+                for m in list {
+                    let tip = if m == 0 { tr("Mola yok, tek çalışma", "No break, work once").into() } else { data::span(m) };
+                    if k.button(ui, &name(m), *v == m, true).on_hover_text(tip).clicked() {
+                        *v = m;
+                    }
+                }
+            });
+        }
+        if (work, rest) != was {
+            self.change(|d| d.timer_last = Some((work, rest)));
+        }
+        ui.horizontal(|ui| {
+            ui.label(k.dim(if rest > 0 { tr("Sen bitirene dek döner.", "Repeats until you end it.") } else { tr("Süre dolunca biter.", "Ends when time is up.") }));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if k.button(ui, tr("Başlat", "Start"), true, true).clicked() {
+                    self.change(|d| d.start_timer(work, rest, now));
+                }
+            });
+        });
+    }
+    fn timer_button(&mut self, ui: &mut Ui, k: Kit) {
+        if self.data.timer.is_none() && k.button(ui, tr("Zamanlayıcı", "Timer"), self.timer, true).on_hover_text(tr("Çalışma ve mola süresi", "Work and break times")).clicked() {
+            self.timer = !self.timer;
+            self.settings = false;
+        }
+    }
+
     fn focus_button(&mut self, ui: &mut Ui, k: Kit, now: NaiveDateTime) {
+        // İkisi birden çalışmaz: odakta kuşlar gider, zamanlayıcıda haber getirirler.
+        if self.data.timer.is_some() {
+            return;
+        }
         if self.data.focus_active(now) {
             let left = (self.data.focus_until.unwrap() - now).num_seconds() / 60 + 1;
             if k.button(ui, &if en() { format!("{left} min left, end focus") } else { format!("Odak: {left} dk kaldı, bitir") }, true, true).clicked() {
@@ -1262,7 +1433,9 @@ impl Panel {
         let name = paint.layout_no_wrap(TITLES[i].into(), font(2.0), ink);
         let rows: Vec<_> = lines.iter().map(|l| paint.layout_no_wrap(l.clone(), font(1.0), soft)).collect();
         let tw = rows.iter().map(|g| g.size().x).fold(name.size().x, f32::max);
-        let plate = Rect::from_min_size(r.min + vec2(8.0, 10.0) * p, vec2((tw / p).ceil() + 14.0 + 2.0 * i as f32, 29.0 + 4.0 * i as f32 + 12.0 * lines.len() as f32) * p);
+        // Ana pencerede ortayı Odin'in tablosu kaplar.
+        let x = if self.view == View::Main && i == 1 { 81.0 } else { 8.0 };
+        let plate = Rect::from_min_size(r.min + vec2(x, 10.0) * p, vec2((tw / p).ceil() + 14.0 + 2.0 * i as f32, 29.0 + 4.0 * i as f32 + 12.0 * lines.len() as f32) * p);
         for x in [plate.left() + 9.0 * p, plate.right() - 10.0 * p] {
             for n in 0..12 {
                 let c = if i == 0 { [hex(0x7f9aa3), hex(0x34505c)][n % 2] } else { [hex(0xc9a25a), hex(0x8a6a3a)][n / 2 % 2] };
@@ -1312,7 +1485,7 @@ impl Panel {
             }
             ui.painter().with_clip_rect(all).add(slab(bar.expand2(vec2(p, 0.0)), [hex(0x10151d), hex(0x2b3442), BLACK], BLACK, p));
             let g = ui.painter().layout_no_wrap(tr("Huginn ve Muninn", "Huginn and Muninn").into(), FontId::proportional(11.0 * p), hex(0xc9d2dc));
-            let at = pos2(((bar.center().x - g.size().x / 2.0) / p).round() * p, bar.top() + 3.0 * p);
+            let at = bar.min + vec2(9.0, 4.0) * p;
             ui.painter().galley(at, g, Color32::WHITE);
             let corner = bar.right_top() + vec2(-3.0, 2.0) * p;
             if self.chrome_button(ui, corner, &ICON_CLOSE, tr("Kapat", "Close")) {
@@ -1397,9 +1570,11 @@ impl Panel {
                         self.settings = !self.settings;
                     }
                     self.focus_button(ui, k, now);
+                    self.timer_button(ui, k);
                 });
             });
             if covered {
+                self.odin_board(ui, pos2(body.left() + half, body.top()));
                 self.card_view(ui, Rect::from_min_max(bar.left_bottom(), all.max));
             }
             // Çerçevenin kendisi de iki renkte parlar.
@@ -1414,7 +1589,39 @@ impl Panel {
                     paint.add(fill(Rect::from_min_size(pos2(side(d), r.top()), vec2(p, r.height())), c));
                 }
             }
+            if !covered {
+                self.odin_board(ui, pos2(body.left() + half, body.top()));
+            }
         });
+    }
+
+    /// İki kuşun arasında, omuzlarında kuzgunlarla Odin ve puanı. Tepesi çerçeveden taşar.
+    fn odin_board(&self, ui: &mut Ui, top: Pos2) {
+        let p = self.p;
+        let [w, h] = self.odin[0].size();
+        let size = vec2(w as f32, h as f32) * p;
+        let scene = self.scenes[0].size()[1] as f32 / 4.0;
+        let r = Rect::from_min_size(pos2(top.x - size.x / 2.0, top.y + (scene + 2.0) * p - size.y), size);
+        let paint = ui.painter();
+        paint.image(self.odin[0].id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+        let text = |s: String, k: f32, c| paint.layout_no_wrap(s, FontId::proportional(11.0 * k * p), c);
+        let snap = |x: f32| r.left() + ((x - r.left()) / p).round() * p;
+        // Tablonun üstündeki ad levhası
+        let g = text(tr("ODİN PUANI", "ODIN POINTS").into(), 1.0, GOLD[0]);
+        let wide = ((g.size().x / p / 2.0).ceil() * 2.0 + 14.0) * p;
+        let plate = Rect::from_min_size(pos2(r.center().x - wide / 2.0, r.bottom() - 40.0 * p), vec2(wide, 15.0 * p));
+        paint.add(slab(plate, [GOLD[3], GOLD[0], GOLD[2]], BLACK, p));
+        paint.galley(pos2(snap(r.center().x - g.size().x / 2.0), plate.top() + 2.0 * p), g, GOLD[0]);
+        let s = format!("{:05}", self.data.score);
+        let (g, back) = (text(s.clone(), 2.0, GOLD[0]), text(s, 2.0, BLACK));
+        let at = pos2(snap(r.center().x - g.size().x / 2.0), r.bottom() - 25.0 * p);
+        paint.galley(at + vec2(p, p), back, BLACK);
+        paint.galley(at, g, GOLD[0]);
+        let board = Rect::from_min_max(pos2(r.left() + 10.0 * p, plate.top()), r.max - vec2(10.0 * p, 0.0));
+        ui.interact(board, Id::new("odin"), Sense::hover()).on_hover_text(tr(
+            "Gününde biten iş seçtiğin kadar puan kazandırır. Günü geçen iş 10 puan götürür.",
+            "A task done on its day earns the points you chose. A task that misses its day costs 10 points.",
+        ));
     }
 
     /// Öndeyken yavaşça dalgalanan ışık; arkadayken durur, işlemciyi yormaz.
@@ -1571,6 +1778,13 @@ impl Panel {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             let foot = 24.0 * p;
+            // Odin'in uyarısı
+            let oath = ui.painter().layout(data::oath().into(), FontId::proportional(11.0 * p), GOLD[0], inner.width() - 16.0 * p);
+            let high = oath.size().y + 7.0 * p;
+            let line = inner.bottom() - foot - high;
+            ui.painter().add(fill(Rect::from_min_size(pos2(inner.left() + 8.0 * p, line + 2.0 * p), vec2(inner.width() - 16.0 * p, p)), GOLD[2]));
+            ui.painter().galley(pos2(inner.left() + 8.0 * p, line + 5.0 * p), oath, GOLD[0]);
+            let foot = foot + high;
             let area = Rect::from_min_max(inner.min + vec2(8.0, 8.0) * p, inner.max - vec2(8.0 * p, foot));
             ui.scope_builder(UiBuilder::new().max_rect(area).id_salt("govde"), |ui| {
                 ui.set_clip_rect(area.expand(2.0 * p));
@@ -1581,11 +1795,13 @@ impl Panel {
                     self.muninn(ui, now);
                 }
             });
+            let foot = foot - high;
             let area = Rect::from_min_max(pos2(inner.left() + 8.0 * p, inner.bottom() - foot + 3.0 * p), inner.max - vec2(8.0, 3.0) * p);
             ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)), |ui| {
                 k.apply(ui);
                 if !self.undo_bar(ui, k) {
                     if i == 0 {
+                        self.timer_button(ui, k);
                         self.focus_button(ui, k, now);
                     } else {
                         ui.label(k.dim(tr("Enter saklar, Shift+Enter alt satır", "Enter keeps, Shift+Enter new line")));
@@ -1854,6 +2070,36 @@ mod tests {
         u.write("ler");
         u.click("Düzenle");
         assert!(data::load().unwrap().tasks.iter().any(|t| t.title == "Ödevler"));
+        // Puan: çubuğa tıklayınca seçilir, görev o puanla eklenir; bitince tabloda görünür.
+        let mut u = Ui::new(View::Main);
+        u.click("Ne yapacaksın?");
+        u.write("Zor iş");
+        u.step(vec![]);
+        u.click("40");
+        assert_eq!(u.p.points, 40);
+        u.enter();
+        let id = data::load().unwrap().tasks.iter().find(|t| t.title == "Zor iş" && t.points == 40).unwrap().id;
+        assert_eq!(u.p.points, 10);
+        data::update(|d| d.set_done(id, true, data::now())).unwrap();
+        u.p.seen = None;
+        u.step(vec![]);
+        assert!(u.find("00040").is_some());
+        // Zamanlayıcı: seç, başlat, ara ver, devam et, bitir.
+        let mut u = Ui::new(View::Huginn);
+        u.click("Zamanlayıcı");
+        u.click("1.30");
+        u.click("5");
+        u.click("Başlat");
+        let timer = || data::load().unwrap().timer;
+        let t = timer().unwrap();
+        assert_eq!((t.work, t.rest, t.resting, t.paused), (90, 5, false, None));
+        assert!(u.find("25 dk odaklan").is_none());
+        u.click("Ara ver");
+        assert!(timer().unwrap().paused.is_some());
+        u.click("Devam et");
+        assert!(timer().unwrap().paused.is_none());
+        u.click("Bitir");
+        assert!(timer().is_none());
         let mut u = Ui::new(View::Main);
 
         // Ayarlar ve odak
@@ -1894,6 +2140,11 @@ mod tests {
             ("m", View::Muninn, Card::None, false),
             ("h_tut", View::Huginn, Card::None, false),
             ("m_tut", View::Muninn, Card::None, false),
+            ("h_yaz", View::Huginn, Card::None, false),
+            ("h_sec", View::Huginn, Card::None, false),
+            ("h_say", View::Huginn, Card::None, false),
+            ("ana_sec", View::Main, Card::None, false),
+            ("ana_say", View::Main, Card::None, false),
             ("ana_duz", View::Main, Card::None, false),
             ("h_duz", View::Huginn, Card::None, false),
             ("m_duz", View::Muninn, Card::None, false),
@@ -1909,6 +2160,13 @@ mod tests {
             let _ = ctx.run(input(0.0), |_| {});
             let mut panel = Panel::new(&ctx, view, K);
             (panel.settings, panel.card) = (settings, card);
+            panel.timer = name.ends_with("_sec");
+            if name.ends_with("_yaz") {
+                (panel.title, panel.points) = ("Proje sunumunu hazırla".into(), 35);
+            }
+            if name.ends_with("_say") {
+                panel.data.start_timer(60, 10, data::now() - Duration::seconds(1063));
+            }
             if name.ends_with("_duz") {
                 let d = &panel.data;
                 let t = d.tasks.iter().find(|t| t.date == data::now().date() && t.done.is_none());

@@ -64,6 +64,21 @@ pub struct Task {
     /// Elle verilen sıra; hiç sürüklenmediyse `UNSORTED`, o zaman saate göre dizilir.
     #[serde(default = "unsorted")]
     pub order: u32,
+    /// Zamanında biterse kazandıracağı Odin puanı
+    #[serde(default = "min_points")]
+    pub points: u8,
+    /// Bitince verilen puan; geri alınırsa aynısı düşülür.
+    #[serde(default)]
+    pub earned: Option<i64>,
+    /// Günü bitmeden geçti: ceza kesildi, artık puan getirmez.
+    #[serde(default)]
+    pub missed: bool,
+}
+pub const POINTS: std::ops::RangeInclusive<u8> = 10..=50;
+/// Günü geçen her iş bir kez bu kadar götürür.
+pub const PENALTY: i64 = 10;
+fn min_points() -> u8 {
+    *POINTS.start()
 }
 pub const UNSORTED: u32 = u32::MAX;
 fn unsorted() -> u32 {
@@ -101,6 +116,33 @@ impl Default for Settings {
     }
 }
 
+/// Çalışma ve mola döngüsü. Süreler dakika; mola 0 ise tek çalışma.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Timer {
+    pub work: i64,
+    pub rest: i64,
+    pub resting: bool,
+    pub until: NaiveDateTime,
+    /// Ara verildiyse kalan saniye
+    #[serde(default)]
+    pub paused: Option<i64>,
+}
+impl Timer {
+    pub fn left(&self, now: NaiveDateTime) -> i64 {
+        self.paused.unwrap_or_else(|| (self.until - now).num_seconds().max(0))
+    }
+}
+pub const WORKS: [i64; 5] = [15, 30, 60, 90, 120];
+pub const RESTS: [i64; 5] = [0, 5, 10, 15, 30];
+/// Bilgisayar uyurken kaçan süre için döngü kendi kendine sürmesin.
+const TIMER_STALE_MIN: i64 = 10;
+/// Zamanlayıcının çaldığı an.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Ring {
+    WorkOver,
+    RestOver,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Data {
@@ -114,6 +156,20 @@ pub struct Data {
     pub story_seen: bool,
     /// Kendini tanıtan kuş sayısı: önce Huginn, sonra Muninn
     pub introduced: u8,
+    /// Odin puanı; eksiye düşebilir.
+    pub score: i64,
+    /// Puan sistemi başladı mı; ondan önce gecikmiş işlere ceza yazılmaz.
+    pub scoring: bool,
+    /// Kuşların henüz söylemediği kazançlar; 0 geç bitmiş iş demek.
+    pub told: Vec<i64>,
+    /// Muninn'in henüz söylemediği, günü geçmiş iş sayısı
+    pub lost: i64,
+    /// Günün ilk işinin övüldüğü son gün ve övgünün söylenmeyi bekleyip beklemediği
+    pub praised: Option<NaiveDate>,
+    pub praise: bool,
+    pub timer: Option<Timer>,
+    /// Son seçilen çalışma ve mola süresi
+    pub timer_last: Option<(i64, i64)>,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -144,6 +200,9 @@ impl Data {
             stage: if past { 3 } else { 0 },
             nudged: None,
             order: UNSORTED,
+            points: min_points(),
+            earned: None,
+            missed: false,
         });
         id
     }
@@ -155,9 +214,97 @@ impl Data {
         self.tasks.iter_mut().find(|t| t.id == id)
     }
     pub fn set_done(&mut self, id: u64, done: bool, now: NaiveDateTime) {
-        if let Some(t) = self.task_mut(id) {
-            t.done = done.then_some(now);
+        self.settle(now);
+        let Some(t) = self.task_mut(id) else { return };
+        if t.done.is_some() == done {
+            return;
         }
+        t.done = done.then_some(now);
+        if !done {
+            if let Some(e) = t.earned.take() {
+                self.score -= e;
+                if let Some(i) = self.told.iter().position(|x| *x == e) {
+                    self.told.remove(i);
+                }
+            }
+            return;
+        }
+        let e = if t.missed { 0 } else { t.points as i64 };
+        if !t.missed {
+            t.earned = Some(e);
+        }
+        self.score += e;
+        self.told.push(e);
+        if e > 0 && self.praised != Some(now.date()) {
+            self.praised = Some(now.date());
+            self.praise = true;
+        }
+    }
+    pub fn set_points(&mut self, id: u64, points: u8) {
+        if let Some(t) = self.task_mut(id) {
+            t.points = points.clamp(*POINTS.start(), *POINTS.end());
+        }
+    }
+    /// Günü geçmiş ve cezası kesilmemiş iş var mı
+    pub fn unsettled(&self, now: NaiveDateTime) -> bool {
+        !self.scoring || self.tasks.iter().any(|t| t.done.is_none() && !t.missed && t.date < now.date())
+    }
+    /// Günü geçen işlerin cezasını bir kez keser, kaç iş olduğunu döner.
+    pub fn settle(&mut self, now: NaiveDateTime) -> i64 {
+        let mut n = 0;
+        for t in self.tasks.iter_mut().filter(|t| t.done.is_none() && !t.missed && t.date < now.date()) {
+            t.missed = true;
+            n += 1;
+        }
+        if !std::mem::replace(&mut self.scoring, true) {
+            return 0;
+        }
+        self.score -= n * PENALTY;
+        self.lost += n;
+        n
+    }
+
+    // ---- zamanlayıcı ----
+
+    pub fn start_timer(&mut self, work: i64, rest: i64, now: NaiveDateTime) {
+        self.timer_last = Some((work, rest));
+        self.focus_until = None;
+        self.timer = Some(Timer { work, rest, resting: false, until: now + Duration::minutes(work), paused: None });
+    }
+    /// Çalışıyorsa durdurur, durmuşsa kaldığı yerden sürdürür.
+    pub fn toggle_timer(&mut self, now: NaiveDateTime) {
+        if let Some(t) = &mut self.timer {
+            match t.paused.take() {
+                Some(left) => t.until = now + Duration::seconds(left),
+                None => t.paused = Some(t.left(now)),
+            }
+        }
+    }
+    pub fn timer_due(&self, now: NaiveDateTime) -> bool {
+        self.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.until <= now)
+    }
+    /// Süre dolduysa sıradaki bölüme geçer.
+    pub fn step_timer(&mut self, now: NaiveDateTime) -> Option<Ring> {
+        if !self.timer_due(now) {
+            return None;
+        }
+        let t = self.timer.as_mut()?;
+        if now - t.until > Duration::minutes(TIMER_STALE_MIN) {
+            self.timer = None;
+            return None;
+        }
+        if t.resting {
+            t.resting = false;
+            t.until = now + Duration::minutes(t.work);
+            return Some(Ring::RestOver);
+        }
+        if t.rest == 0 {
+            self.timer = None;
+        } else {
+            t.resting = true;
+            t.until = now + Duration::minutes(t.rest);
+        }
+        Some(Ring::WorkOver)
     }
     pub fn snooze(&mut self, id: u64, now: NaiveDateTime) {
         if let Some(t) = self.task_mut(id) {
@@ -179,6 +326,7 @@ impl Data {
     }
     /// Yalnızca yazı değişirse hatırlatmaya ve ertelemeye dokunulmaz.
     pub fn edit_task(&mut self, id: u64, title: &str, date: NaiveDate, time: Option<NaiveTime>, now: NaiveDateTime) {
+        self.settle(now);
         let Some(t) = self.task_mut(id) else { return };
         t.title = title.trim().into();
         if (t.date, t.time) == (date, time) {
@@ -319,6 +467,59 @@ pub fn muninn_text(t: &Task, today: NaiveDate) -> String {
         format!("Bunu {} kez erteledin: {}", t.postponed, t.title)
     } else {
         format!("Huginn söyledi, duymadın galiba: {}", t.title)
+    }
+}
+
+pub fn oath() -> &'static str {
+    tr("Görevlerini hakkıyla yap. ODİN'i hiçbir ölümlü kandıramaz.", "Do your tasks honestly. No mortal can fool ODIN.")
+}
+/// "1 saat 30 dakika"
+pub fn span(min: i64) -> String {
+    let (h, m) = (min / 60, min % 60);
+    let part = |n: i64, t: &str, e: &str| match n {
+        0 => String::new(),
+        _ if en() => format!("{n} {e}{}", if n == 1 { "" } else { "s" }),
+        _ => format!("{n} {t}"),
+    };
+    format!("{} {}", part(h, "saat", "hour"), part(m, "dakika", "minute")).trim().into()
+}
+/// Kazanç haberi: iki kuş birlikte söyler.
+pub fn won(points: i64) -> String {
+    if en() { format!("YOU EARNED {points} ODIN POINTS!") } else { format!("{points} ODİN PUANI KAZANDIN!") }
+}
+/// Günün ilk işi bitince Huginn sevinir, Muninn inanmaz.
+pub fn praise() -> &'static str {
+    tr("Aferin! ODİN bu habere sevinecek.", "Well done! ODIN will be glad to hear this.")
+}
+pub fn doubt(n: usize) -> &'static str {
+    let (t, e) = [
+        ("Bu kadar çabuk mu? Gerçekten yaptın mı, yoksa kutuya mı bastın? Gözüm üstünde.", "So fast? Did you really do it, or did you just tick the box? I am watching you."),
+        ("Huginn hemen inanır. Ben inanmam. Bunu hafızama yazdım.", "Huginn believes anything. I do not. I have written this down."),
+        ("Hmm. Öyle diyorsan öyle olsun. Ama ben hiçbir şeyi unutmam.", "Hmm. If you say so. But I never forget anything."),
+    ][n % 3];
+    tr(t, e)
+}
+pub fn too_late() -> &'static str {
+    tr("Bitirdin ama günü geçmişti. ODİN geç kalan işe puan vermez.", "You finished it, but its day had passed. ODIN gives no points for late work.")
+}
+pub fn lost(n: i64) -> String {
+    let p = n * PENALTY;
+    if en() {
+        format!("{n} task{} not done on time. You lost {p} ODIN POINTS.", if n == 1 { " was" } else { "s were" })
+    } else {
+        format!("{n} iş gününde yapılmadı. {p} ODİN PUANI kaybettin.")
+    }
+}
+/// Zamanlayıcı çalınca Huginn ve Muninn'in söyledikleri.
+pub fn ring_text(r: Ring, work: i64, rest: i64) -> [String; 2] {
+    let (w, b) = (span(work), span(rest));
+    match (r, rest, en()) {
+        (Ring::WorkOver, 0, false) => [format!("{w} doldu. Ellerine sağlık."), "Çalıştığını hafızama yazdım.".into()],
+        (Ring::WorkOver, 0, true) => [format!("Your {w} of work is over. Well done."), "I will remember that you worked.".into()],
+        (Ring::WorkOver, _, false) => [format!("{w} doldu. Şimdi {b} mola."), "Molanın ne zaman biteceğini de unutmam.".into()],
+        (Ring::WorkOver, _, true) => [format!("Your {w} of work is over. Now rest for {b}."), "I will not forget when the break ends.".into()],
+        (Ring::RestOver, _, false) => [format!("Mola bitti. {w} daha çalışıyoruz."), "Yorulduysan Huginn'e söyle, ara versin.".into()],
+        (Ring::RestOver, _, true) => [format!("The break is over. Let us work for {w} more."), "If you are tired, tell Huginn to pause.".into()],
     }
 }
 
@@ -465,6 +666,61 @@ mod tests {
         assert_eq!(d.tasks[0].postponed, 1);
         d.set_done(id, true, at(25, 14, 12));
         assert_eq!(d.next_alert(at(25, 14, 12)), None);
+    }
+    #[test]
+    fn odin_puani() {
+        let mut d = Data::default();
+        let day = |n| at(n, 0, 0).date();
+        let old = d.add_task("eski", day(20), None, at(20, 9, 0));
+        // Puan sisteminden önce gecikmiş iş ceza getirmez.
+        assert_eq!((d.settle(at(25, 9, 0)), d.score), (0, 0));
+        let a = d.add_task("zor", day(25), None, at(25, 9, 0));
+        d.set_points(a, 50);
+        d.set_done(a, true, at(25, 10, 0));
+        d.set_done(a, true, at(25, 10, 1));
+        assert_eq!((d.score, d.told.clone(), d.praise), (50, vec![50], true));
+        // Geri alınca puan da haber de düşer; övgü günde bir kezdir.
+        d.praise = false;
+        d.set_done(a, false, at(25, 10, 2));
+        assert_eq!((d.score, d.told.len()), (0, 0));
+        d.set_done(a, true, at(25, 10, 3));
+        assert_eq!((d.score, d.praise), (50, false));
+        // Gün bitince ceza bir kez kesilir; geç biten iş puan getirmez.
+        let b = d.add_task("kolay", day(25), None, at(25, 9, 0));
+        let c = d.add_task("yarın", day(26), None, at(25, 9, 0));
+        assert!(!d.unsettled(at(25, 23, 59)) && d.unsettled(at(26, 0, 0)));
+        assert_eq!((d.settle(at(26, 0, 0)), d.settle(at(26, 0, 1)), d.score), (1, 0, 40));
+        d.move_to(b, day(27));
+        d.set_done(b, true, at(26, 9, 0));
+        d.set_done(old, true, at(26, 9, 0));
+        assert_eq!((d.score, d.told.clone()), (40, vec![50, 0, 0]));
+        // Günü gelmeden ertelenen iş ceza almaz.
+        d.move_to(c, day(28));
+        assert_eq!((d.settle(at(28, 9, 0)), d.score), (0, 40));
+        d.set_points(c, 99);
+        d.set_done(c, true, at(28, 9, 0));
+        assert_eq!((d.score, d.praise), (90, true));
+    }
+    #[test]
+    fn zamanlayici() {
+        let mut d = Data::default();
+        d.start_timer(60, 10, at(25, 9, 0));
+        assert_eq!(d.step_timer(at(25, 9, 59)), None);
+        assert_eq!(d.step_timer(at(25, 10, 0)), Some(Ring::WorkOver));
+        assert_eq!(d.step_timer(at(25, 10, 10)), Some(Ring::RestOver));
+        // Ara verilince süre durur, sonra kaldığı yerden sürer.
+        d.toggle_timer(at(25, 10, 40));
+        assert_eq!(d.step_timer(at(25, 12, 0)), None);
+        assert_eq!(d.timer.as_ref().unwrap().left(at(25, 12, 0)), 1800);
+        d.toggle_timer(at(25, 12, 0));
+        assert_eq!(d.step_timer(at(25, 12, 29)), None);
+        assert_eq!(d.step_timer(at(25, 12, 30)), Some(Ring::WorkOver));
+        // Bilgisayar uyuduysa döngü sessizce biter.
+        assert_eq!((d.step_timer(at(25, 15, 0)), d.timer.clone()), (None, None));
+        d.start_timer(15, 0, at(25, 9, 0));
+        assert_eq!((d.step_timer(at(25, 9, 15)), d.timer.clone()), (Some(Ring::WorkOver), None));
+        LANG.set(0);
+        assert_eq!((span(90), span(60), span(15)), ("1 saat 30 dakika".into(), "1 saat".into(), "15 dakika".into()));
     }
     #[test]
     fn duzenleme() {

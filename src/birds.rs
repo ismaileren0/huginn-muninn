@@ -2,11 +2,12 @@
 //! Tarayıcı motoru ya da ekran kartı kullanmaz; yalnızca kare değişince çizer.
 
 use crate::{
-    data::{self, tr, Data, Who},
+    data::{self, tr, Data, Ring, Who},
     win::*,
 };
 use std::{
     cell::RefCell,
+    collections::VecDeque,
     process::Child,
     ptr::{null, null_mut},
     time::{Duration, Instant},
@@ -33,7 +34,7 @@ enum Ev {
     Move,
     Up,
     Menu,
-    BubbleClick(i32, i32),
+    BubbleClick(usize, i32, i32),
     Tray(u32),
     Reload,
     Open,
@@ -61,8 +62,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             Some(Ev::Up)
         }
         (1 | 2, WM_RBUTTONUP) => Some(Ev::Menu),
-        (3, WM_LBUTTONUP) => Some(Ev::BubbleClick((l & 0xffff) as i16 as i32, (l >> 16) as i16 as i32)),
-        (1..=3, WM_MOUSEACTIVATE) => return MA_NOACTIVATE as LRESULT,
+        (3 | 4, WM_LBUTTONUP) => Some(Ev::BubbleClick(id as usize - 3, (l & 0xffff) as i16 as i32, (l >> 16) as i16 as i32)),
+        (1..=4, WM_MOUSEACTIVATE) => return MA_NOACTIVATE as LRESULT,
         (0, MSG_TRAY) => Some(Ev::Tray(l as u32)),
         (0, MSG_RELOAD) => Some(Ev::Reload),
         (0, MSG_OPEN) => Some(Ev::Open),
@@ -237,6 +238,9 @@ enum Act {
     Started(u64),
     Done(u64),
     Snooze(u64),
+    /// Zamanlayıcıya ara ver
+    Pause,
+    StopTimer,
     Close,
 }
 struct Bubble {
@@ -249,20 +253,29 @@ struct Bubble {
 }
 /// Uçuş bitince söylenecek söz.
 struct Pending {
-    bird: usize,
     text: String,
     buttons: Vec<(&'static str, Act)>,
     secs: u64,
     pose: Pose,
 }
 
+/// Sırayla söylenecek sözler; bir adımda iki kuş birlikte konuşabilir.
+struct Step {
+    lines: Vec<(usize, String)>,
+    /// Huginn'in balonundaki düğmeler
+    buttons: Vec<(&'static str, Act)>,
+    secs: u64,
+    caw: bool,
+}
+
 struct Core {
     data: Data,
     main: HWND,
     birds: [Bird; 2],
-    bubble_layer: Layer,
-    bubble: Option<Bubble>,
-    pending: Option<Pending>,
+    bubble_layers: [Layer; 2],
+    bubbles: [Option<Bubble>; 2],
+    pending: [Option<Pending>; 2],
+    script: VecDeque<Step>,
     sprites: Sprites,
     dpi: f64,
     rng: Rng,
@@ -396,9 +409,10 @@ impl Core {
         let mut c = Self {
             main,
             birds,
-            bubble_layer: Layer::new(3),
-            bubble: None,
-            pending: None,
+            bubble_layers: [Layer::new(3), Layer::new(4)],
+            bubbles: [None, None],
+            pending: [None, None],
+            script: VecDeque::new(),
             sprites,
             dpi,
             rng,
@@ -485,14 +499,14 @@ impl Core {
                 WM_RBUTTONUP => self.menu(),
                 _ => {}
             },
-            Ev::BubbleClick(x, y) => {
-                let act = self.bubble.as_ref().and_then(|b| {
+            Ev::BubbleClick(i, x, y) => {
+                let act = self.bubbles[i].as_ref().and_then(|b| {
                     let hit = b.hits.iter().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom);
                     // Düğmesiz balona tıklamak onu kapatır.
                     hit.map(|h| h.1).or(b.buttons.is_empty().then_some(Act::Close))
                 });
                 if let Some(a) = act {
-                    self.act(a);
+                    self.act(i, a);
                 }
             }
             Ev::Reload => self.reload(),
@@ -510,10 +524,11 @@ impl Core {
         }
     }
 
-    fn act(&mut self, a: Act) {
+    fn act(&mut self, who: usize, a: Act) {
         let now = data::now();
-        let who = self.bubble.as_ref().map_or(0, |b| b.bird);
-        self.close_bubble();
+        self.close_bubble(who);
+        // Kazancı ve övgüyü `news` söyler.
+        self.next_slow = Instant::now();
         let reply = match a {
             Act::Started(id) => {
                 self.save(|d| {
@@ -521,21 +536,29 @@ impl Core {
                         t.stage = 3;
                     }
                 });
-                Some((who, tr("Güzel. Bitince bana tıkla, işaretleyelim.", "Good. Click me when it is done and we will tick it off.").to_string()))
+                Some((who, data::oath().to_string()))
             }
             Act::Done(id) => {
                 self.save(|d| d.set_done(id, true, now));
-                Some((who, tr("Bitti olarak yazdım.", "I marked it as done.").to_string()))
+                None
             }
             Act::Snooze(id) => {
                 self.save(|d| d.snooze(id, now));
                 let n = self.data.tasks.iter().find(|t| t.id == id).map_or(0, |t| t.postponed);
                 Some(if n >= 3 { (1, if data::en() { format!("Noted. You have put this off {n} times.") } else { format!("Not ettim. Bu {n}. erteleme.") }) } else { (0, tr("Peki, 10 dakika sonra gelirim.", "All right, I will be back in 10 minutes.").to_string()) })
             }
+            Act::Pause => {
+                self.save(|d| d.toggle_timer(now));
+                Some((0, tr("Ara verdik, süre durdu. Devam etmek için bana tıkla.", "We paused and the clock has stopped. Click me to go on.").to_string()))
+            }
+            Act::StopTimer => {
+                self.save(|d| d.timer = None);
+                Some((0, tr("Burada bitirdik. Ellerine sağlık.", "We stop here. Well done.").to_string()))
+            }
             Act::Close => None,
         };
         if let Some((b, t)) = reply {
-            self.say(b, t, vec![], 4, Pose::Talk);
+            self.say(b, t, vec![], 6, Pose::Talk);
         }
     }
 
@@ -549,7 +572,13 @@ impl Core {
         let Ok(d) = data::load() else { return };
         let size = self.data.settings.size != d.settings.size;
         let lang = self.data.settings.lang != d.settings.lang;
+        let started = d.timer.as_ref().filter(|_| self.data.timer.is_none()).map(|t| t.work);
         self.data = d;
+        if let Some(w) = started {
+            let w = data::span(w);
+            let t = if data::en() { format!("We start: {w}. {}", data::oath()) } else { format!("Başladık: {w}. {}", data::oath()) };
+            self.script.push_back(Step { lines: vec![(0, t)], buttons: vec![], secs: 8, caw: false });
+        }
         if lang {
             self.tray(NIM_MODIFY);
         }
@@ -562,14 +591,17 @@ impl Core {
             }
         }
         // Arayüzden bitirilen ya da silinen görevin balonu ekranda kalmasın.
-        let stale = self.bubble.as_ref().is_some_and(|b| {
-            b.buttons.iter().any(|(_, a)| match a {
-                Act::Started(id) | Act::Done(id) | Act::Snooze(id) => !self.data.tasks.iter().any(|t| t.id == *id && t.done.is_none()),
-                Act::Close => false,
-            })
-        });
-        if stale {
-            self.close_bubble();
+        for i in 0..2 {
+            let stale = self.bubbles[i].as_ref().is_some_and(|b| {
+                b.buttons.iter().any(|(_, a)| match a {
+                    Act::Started(id) | Act::Done(id) | Act::Snooze(id) => !self.data.tasks.iter().any(|t| t.id == *id && t.done.is_none()),
+                    Act::Pause | Act::StopTimer => self.data.timer.as_ref().is_none_or(|t| t.paused.is_some()),
+                    Act::Close => false,
+                })
+            });
+            if stale {
+                self.close_bubble(i);
+            }
         }
         self.next_slow = Instant::now();
     }
@@ -622,11 +654,16 @@ impl Core {
         unsafe {
             let m = CreatePopupMenu();
             let focus = self.data.focus_active(data::now());
-            for (id, t) in [
-                (1, tr("Arayüzü aç", "Open the app")),
-                (2, if focus { tr("Odaklanmayı bitir", "End focus") } else { tr("25 dakika odaklan", "Focus for 25 minutes") }),
-                (3, tr("Uçsunlar", "Let them fly")),
-            ] {
+            let timer = self.data.timer.as_ref().map(|t| t.paused.is_some());
+            let mut items = vec![(1, tr("Arayüzü aç", "Open the app"))];
+            if let Some(paused) = timer {
+                items.push((5, if paused { tr("Çalışmaya devam et", "Resume the timer") } else { tr("Çalışmaya ara ver", "Pause the timer") }));
+                items.push((6, tr("Zamanlayıcıyı bitir", "End the timer")));
+            } else {
+                items.push((2, if focus { tr("Odaklanmayı bitir", "End focus") } else { tr("25 dakika odaklan", "Focus for 25 minutes") }));
+            }
+            items.push((3, tr("Uçsunlar", "Let them fly")));
+            for (id, t) in items {
                 AppendMenuW(m, MF_STRING, id, wide(t).as_ptr());
             }
             AppendMenuW(m, MF_SEPARATOR, 0, null());
@@ -644,6 +681,8 @@ impl Core {
                 }
                 3 => (0..2).for_each(|i| self.loop_flight(i)),
                 4 => self.quit = true,
+                5 => self.save(|d| d.toggle_timer(data::now())),
+                6 => self.save(|d| d.timer = None),
                 _ => {}
             }
         }
@@ -797,22 +836,35 @@ impl Core {
 
     // ---- konuşma ----
 
+    /// Tek kuş konuşur, ötekinin balonu kapanır.
     fn say(&mut self, bird: usize, text: String, buttons: Vec<(&'static str, Act)>, secs: u64, pose: Pose) {
+        self.close_bubble(1 - bird);
+        self.speak(bird, text, buttons, secs, pose);
+    }
+    fn speak(&mut self, bird: usize, text: String, buttons: Vec<(&'static str, Act)>, secs: u64, pose: Pose) {
         if self.birds[bird].away || self.birds[bird].flight.is_some() {
             if self.birds[bird].away {
                 let x = self.free_x(bird);
                 self.fly_to(bird, x, 0.1);
             }
-            self.pending = Some(Pending { bird, text, buttons, secs, pose });
+            self.pending[bird] = Some(Pending { text, buttons, secs, pose });
             return;
         }
         self.pose_for(bird, pose, if pose == Pose::Scroll { secs as f64 } else { 1.8 });
-        self.bubble = Some(Bubble { bird, text, buttons, hits: vec![], until: Instant::now() + Duration::from_secs(secs), size: (0, 0) });
-        self.draw_bubble();
+        self.bubbles[bird] = Some(Bubble { bird, text, buttons, hits: vec![], until: Instant::now() + Duration::from_secs(secs), size: (0, 0) });
+        self.draw_bubbles();
     }
-    fn close_bubble(&mut self) {
-        if let Some(b) = self.bubble.take() {
-            self.bubble_layer.show(false);
+    /// Konuşan ya da konuşmak için konmayı bekleyen kuş var mı
+    fn talking(&self) -> bool {
+        self.bubbles.iter().any(Option::is_some) || self.pending.iter().any(Option::is_some)
+    }
+    fn hush(&mut self) {
+        self.pending = [None, None];
+        (0..2).for_each(|i| self.close_bubble(i));
+    }
+    fn close_bubble(&mut self, i: usize) {
+        if let Some(b) = self.bubbles[i].take() {
+            self.bubble_layers[i].show(false);
             if self.birds[b.bird].pose == Pose::Scroll {
                 self.birds[b.bird].pose_until = Some(Instant::now());
             }
@@ -820,26 +872,68 @@ impl Core {
         }
     }
 
-    fn draw_bubble(&mut self) {
-        let Some(b) = &mut self.bubble else { return };
-        paint_bubble(&mut self.bubble_layer, b, self.birds[b.bird].x as i32, self.dpi);
-        self.place_bubble(true);
-        self.bubble_layer.show(!self.hidden);
-        self.bubble_layer.raise();
-    }
-    fn place_bubble(&self, redraw: bool) {
-        let Some(b) = &self.bubble else { return };
-        let k = &self.birds[b.bird];
-        let (w, h) = b.size;
+    /// Balonların sol kenarları; iki kuş birlikte konuşurken üst üste binmezler.
+    fn bubble_lefts(&self) -> [i32; 2] {
         let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-        let gap = (8.0 * self.dpi) as i32;
-        let x = (k.x as i32 - w / 2).clamp(gap, sw - w - gap);
-        let y = ((k.y - (FEET_Y - HEAD_Y + 12.0) * self.sprites.scale) as i32 - h).max(gap);
-        if redraw {
-            self.bubble_layer.present(x, y);
-        } else {
-            self.bubble_layer.move_to(x, y);
+        let both = self.bubbles.iter().all(Option::is_some);
+        bubble_lefts([self.birds[0].x as i32, self.birds[1].x as i32], both, BUBBLE_W * art(self.dpi), sw, (8.0 * self.dpi) as i32)
+    }
+    fn draw_bubbles(&mut self) {
+        let left = self.bubble_lefts();
+        for i in 0..2 {
+            let Some(b) = &mut self.bubbles[i] else { continue };
+            paint_bubble(&mut self.bubble_layers[i], b, self.birds[i].x as i32 - left[i], self.dpi);
         }
+        self.place_bubbles(true);
+        for l in self.bubbles.iter().zip(&self.bubble_layers).filter(|b| b.0.is_some()) {
+            l.1.show(!self.hidden);
+            l.1.raise();
+        }
+    }
+    fn place_bubbles(&self, redraw: bool) {
+        let left = self.bubble_lefts();
+        for (i, b) in self.bubbles.iter().enumerate() {
+            let Some(b) = b else { continue };
+            let gap = (8.0 * self.dpi) as i32;
+            let y = ((self.birds[i].y - (FEET_Y - HEAD_Y + 12.0) * self.sprites.scale) as i32 - b.size.1).max(gap);
+            if redraw {
+                self.bubble_layers[i].present(left[i], y);
+            } else {
+                self.bubble_layers[i].move_to(left[i], y);
+            }
+        }
+    }
+
+    /// Söylenmemiş kazanç, övgü ve cezaları söz sırasına koyar.
+    fn news(&mut self) {
+        let d = &self.data;
+        if d.told.is_empty() && !d.praise && d.lost == 0 {
+            return;
+        }
+        let (told, praise, lost) = (d.told.clone(), d.praise, d.lost);
+        self.save(|d| {
+            d.told.clear();
+            (d.praise, d.lost) = (false, 0);
+        });
+        let n = (self.rng.f() * 3.0) as usize;
+        self.script.extend(news_steps(&told, praise, lost, n));
+    }
+    /// Zamanlayıcı çaldı: ses hemen çıkar, iki kuş da konuşur.
+    fn ring(&mut self, r: Ring, work: i64, rest: i64) {
+        self.play(&[0, 1]);
+        self.hush();
+        if self.hidden {
+            self.script.clear();
+        }
+        let [h, m] = data::ring_text(r, work, rest);
+        let mut buttons = vec![];
+        if self.data.timer.is_some() {
+            if r == Ring::RestOver {
+                buttons.push((tr("Ara ver", "Pause"), Act::Pause));
+            }
+            buttons.push((tr("Bitir", "End"), Act::StopTimer));
+        }
+        self.script.push_front(Step { lines: vec![(0, h), (1, m)], buttons, secs: 30, caw: false });
     }
 
     // ---- zaman ----
@@ -847,6 +941,21 @@ impl Core {
     /// Saniyelik işler: hatırlatma, odak, tam ekran, uyku.
     fn slow(&mut self, now: Instant) {
         self.slow_n = self.slow_n.wrapping_add(1);
+        let t = data::now();
+        // Zamanlayıcı tam ekranda da çalar; balon ekran boşalınca görünür.
+        if self.data.timer_due(t) {
+            let was = self.data.timer.clone();
+            let mut rang = None;
+            self.save(|d| rang = d.step_timer(t));
+            if let (Some(r), Some(w)) = (rang, was) {
+                self.ring(r, w.work, w.rest);
+            }
+        }
+        if self.data.unsettled(t) {
+            self.save(|d| {
+                d.settle(t);
+            });
+        }
         let full = fullscreen();
         if full != self.hidden {
             self.hidden = full;
@@ -854,7 +963,9 @@ impl Core {
                 b.glow.show(!full);
                 b.layer.show(!full);
             });
-            self.bubble_layer.show(!full && self.bubble.is_some());
+            for (l, b) in self.bubble_layers.iter().zip(&self.bubbles) {
+                l.show(!full && b.is_some());
+            }
         }
         if full {
             return;
@@ -866,22 +977,18 @@ impl Core {
             }
             self.birds.iter().for_each(|b| b.glow.raise());
             self.birds.iter().for_each(|b| b.layer.raise());
-            if self.bubble.is_some() {
-                self.bubble_layer.raise();
-            }
+            self.bubbles.iter().zip(&self.bubble_layers).filter(|b| b.0.is_some()).for_each(|b| b.1.raise());
         }
         for c in &mut self.panels {
             if c.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) {
                 *c = None;
             }
         }
-        let t = data::now();
         // Odaklanma: kuşlar gider, süre dolunca döner.
         let focus = self.data.focus_active(t);
         if focus && !self.focusing {
             self.focusing = true;
-            self.close_bubble();
-            self.pending = None;
+            self.hush();
             (0..2).for_each(|i| if !self.birds[i].away { self.fly_away(i) });
         } else if !focus && self.focusing {
             self.focusing = false;
@@ -901,7 +1008,7 @@ impl Core {
             return;
         }
         let idle = idle_secs();
-        let sleepy = idle > 300 && self.bubble.is_none() && self.pending.is_none();
+        let sleepy = idle > 300 && !self.talking() && self.script.is_empty();
         if self.asleep && !sleepy {
             self.asleep = false;
             for b in &mut self.birds {
@@ -919,7 +1026,19 @@ impl Core {
                 }
             }
         }
-        if self.bubble.is_some() || self.pending.is_some() {
+        if self.talking() {
+            return;
+        }
+        self.news();
+        if let Some(s) = self.script.pop_front() {
+            if s.caw {
+                self.play(&[0, 1]);
+            }
+            let mut buttons = Some(s.buttons);
+            for (i, text) in s.lines {
+                let b = if i == 0 { buttons.take().unwrap_or_default() } else { vec![] };
+                self.speak(i, text, b, s.secs, Pose::Talk);
+            }
             return;
         }
         if let Some((id, who)) = self.data.next_alert(t) {
@@ -935,7 +1054,7 @@ impl Core {
             self.caw(i);
             self.birds[i].pose = Pose::Perch;
             self.loop_flight(i);
-            self.pending = Some(Pending { bird: i, text, buttons, secs, pose: if i == 1 { Pose::Scroll } else { Pose::Talk } });
+            self.pending[i] = Some(Pending { text, buttons, secs, pose: if i == 1 { Pose::Scroll } else { Pose::Talk } });
         } else if now >= self.greet_at && idle < 60 && self.data.introduced < 2 {
             // İlk gelişte sırayla kendilerini tanıtırlar; hikâye okunuyorsa beklerler.
             let i = self.data.introduced as usize;
@@ -966,8 +1085,10 @@ impl Core {
             self.next_slow = now + Duration::from_secs(1);
             self.slow(now);
         }
-        if self.bubble.as_ref().is_some_and(|b| now >= b.until) {
-            self.close_bubble();
+        for i in 0..2 {
+            if self.bubbles[i].as_ref().is_some_and(|b| now >= b.until) {
+                self.close_bubble(i);
+            }
         }
         let mut wait = self.next_slow.saturating_duration_since(now).as_millis() as u32;
         if self.hidden {
@@ -975,7 +1096,7 @@ impl Core {
         }
         for i in 0..2 {
             let dragging = self.drag.is_some_and(|d| d.0 == i && d.2);
-            let busy = self.bubble.as_ref().is_some_and(|b| b.bird == i) || self.panels[i].is_some();
+            let busy = self.bubbles[i].is_some() || self.pending[1 - i].is_some() || self.panels[i].is_some();
             let mut landed = false;
             let perch_y = self.perch.top as f64;
             let step = 60.0 * self.sprites.scale;
@@ -1016,9 +1137,8 @@ impl Core {
             }
             if landed {
                 self.schedule(i);
-                if self.pending.as_ref().is_some_and(|p| p.bird == i) {
-                    let p = self.pending.take().unwrap();
-                    self.say(i, p.text, p.buttons, p.secs, p.pose);
+                if let Some(p) = self.pending[i].take() {
+                    self.speak(i, p.text, p.buttons, p.secs, p.pose);
                 }
             }
             let b = &self.birds[i];
@@ -1045,10 +1165,8 @@ impl Core {
                 wait = wait.min(33);
             }
         }
-        if let Some(b) = &self.bubble {
-            if self.birds[b.bird].walk_to.is_some() || self.drag.is_some() {
-                self.place_bubble(false);
-            }
+        if self.talking() && (self.drag.is_some() || self.birds.iter().any(|b| b.walk_to.is_some())) {
+            self.place_bubbles(false);
         }
         wait.max(1)
     }
@@ -1109,10 +1227,51 @@ impl Core {
     }
 }
 
+/// Balon eni (sanat pikseli)
+const BUBBLE_W: i32 = 176;
+/// Bir sanat pikseli; arayüzdekiyle aynı boy.
+fn art(dpi: f64) -> i32 {
+    (1.6 * dpi).round().max(1.0) as i32
+}
+/// Her balon kuşunun üstünde ortalanır; ikisi çakışırsa eşit açılırlar.
+fn bubble_lefts(birds: [i32; 2], both: bool, w: i32, screen: i32, gap: i32) -> [i32; 2] {
+    let max = (screen - w - gap).max(gap);
+    let mut x = birds.map(|b| (b - w / 2).clamp(gap, max));
+    if both {
+        let l = if birds[0] <= birds[1] { 0 } else { 1 };
+        let over = x[l] + w + gap - x[1 - l];
+        if over > 0 {
+            x[l] = (x[l] - over / 2).clamp(gap, (max - w - gap).max(gap));
+            x[1 - l] = (x[l] + w + gap).min(max);
+        }
+    }
+    x
+}
+/// Kazanç, günün ilk işi, geç biten ve hiç yapılmayan işler için sözler.
+fn news_steps(told: &[i64], praise: bool, lost: i64, doubt: usize) -> Vec<Step> {
+    let one = |i: usize, t: String, secs: u64| Step { lines: vec![(i, t)], buttons: vec![], secs, caw: false };
+    let mut v = vec![];
+    let won: i64 = told.iter().sum();
+    if won > 0 {
+        v.push(Step { lines: vec![(0, data::won(won)), (1, data::won(won))], buttons: vec![], secs: 6, caw: true });
+        if praise {
+            v.push(one(0, data::praise().into(), 6));
+            v.push(one(1, data::doubt(doubt).into(), 9));
+        }
+    }
+    if told.contains(&0) {
+        v.push(one(1, data::too_late().into(), 8));
+    }
+    if lost > 0 {
+        v.push(one(1, data::lost(lost), 12));
+    }
+    v
+}
+
 /// Piksel konuşma balonu: Huginn'inki taş levha, Muninn'inki parşömen.
-fn paint_bubble(l: &mut Layer, b: &mut Bubble, bird_x: i32, dpi: f64) {
-        // Bir sanat pikseli; arayüzdekiyle aynı boy.
-        let k = (1.6 * dpi).round().max(1.0) as i32;
+/// `tail`: kuşun balonun sol kenarına uzaklığı.
+fn paint_bubble(l: &mut Layer, b: &mut Bubble, tail_x: i32, dpi: f64) {
+        let k = art(dpi);
         let bgr = |c: u32| (c & 0xff) << 16 | (c & 0xff00) | c >> 16;
         // [gövde, ışık, gölge, dış çizgi, ad, yazı, düğme, düğme ışık, düğme gölge, ilk düğme, ışığı, gölgesi, ilk düğme yazısı, düğme yazısı]
         let c: [u32; 14] = if b.bird == 0 {
@@ -1130,7 +1289,7 @@ fn paint_bubble(l: &mut Layer, b: &mut Bubble, bird_x: i32, dpi: f64) {
                 debug_assert!(!h.is_null() && n > 0, "piksel yazı tipi yüklenmedi");
             });
             let font = CreateFontW(-11 * k, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as _, 0, 0, NONANTIALIASED_QUALITY as _, 0, wide("Kuzgun Pixel").as_ptr());
-            let (pad, w, tail) = (9 * k, 176 * k, 6 * k);
+            let (pad, w, tail) = (9 * k, BUBBLE_W * k, 6 * k);
             let text = wide(&b.text);
             let old = SelectObject(l.dc(), font as _);
             let mut r = RECT { left: 0, top: 0, right: w - 2 * pad, bottom: 0 };
@@ -1157,10 +1316,7 @@ fn paint_bubble(l: &mut Layer, b: &mut Bubble, bird_x: i32, dpi: f64) {
             fill(0, 0, w, h, CLEAR);
             slab(0, 0, w, body, [c[0], c[1], c[2], c[3]]);
             // Kuşa inen basamaklı kuyruk
-            let sw = GetSystemMetrics(SM_CXSCREEN);
-            let gap = (8.0 * dpi) as i32;
-            let left = (bird_x - w / 2).clamp(gap, sw - w - gap);
-            let mid = (bird_x - left).clamp(14 * k, w - 14 * k);
+            let mid = tail_x.clamp(14 * k, w - 14 * k);
             for n in 0..6 {
                 let half = (6 - n) * k;
                 fill(mid - half, body - 2 * k + n * k, 2 * half, 2 * k, c[3]);
@@ -1212,22 +1368,44 @@ fn paint_bubble(l: &mut Layer, b: &mut Bubble, bird_x: i32, dpi: f64) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn balonlar_cakismaz() {
+        for (a, b) in [(900, 950), (950, 900), (60, 90), (1890, 1850), (300, 1500)] {
+            let x = bubble_lefts([a, b], true, 352, 1920, 10);
+            assert!((x[0] - x[1]).abs() >= 362, "{a} {b} {x:?}");
+            assert!(x.iter().all(|x| (10..=1920 - 362).contains(x)), "{a} {b} {x:?}");
+            assert_eq!(a <= b, x[0] < x[1]);
+        }
+        assert_eq!(bubble_lefts([900, 950], false, 352, 1920, 10), [724, 774]);
+    }
+    #[test]
+    fn haberler() {
+        let _g = data::TEST_LOCK.lock().unwrap();
+        data::set_lang(0);
+        let who = |v: &[Step]| v.iter().map(|s| s.lines.iter().map(|l| l.0).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let v = news_steps(&[30, 20], true, 0, 0);
+        assert_eq!(who(&v), [vec![0, 1], vec![0], vec![1]]);
+        assert!(v[0].lines.iter().all(|l| l.1 == "50 ODİN PUANI KAZANDIN!"));
+        assert_eq!(who(&news_steps(&[20], false, 0, 1)), [vec![0, 1]]);
+        assert_eq!(who(&news_steps(&[0], false, 2, 1)), [vec![1], vec![1]]);
+    }
+
     /// Balonu ekrana çıkarmadan çizer; `HUGINN_RESIM` verilirse resmini kaydeder.
     #[test]
     fn balon_cizimi() {
-        for (lang, bird) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        for (lang, bird, won) in [(0, 0, 0), (0, 1, 0), (1, 0, 0), (1, 1, 0), (0, 0, 30), (0, 1, 30)] {
             data::set_lang(lang);
             let mut l = Layer::new(90 + bird as isize);
             let buttons = vec![(tr("Başladım", "On it"), Act::Close), (tr("Bitti", "Done"), Act::Close), (tr("10 dk ertele", "Snooze 10 min"), Act::Close)];
-            let text = data::intro(bird).to_string();
+            let text = if won > 0 { data::won(won) } else { data::intro(bird).to_string() };
             let mut b = Bubble { bird, text, buttons, hits: vec![], until: Instant::now(), size: (0, 0) };
-            paint_bubble(&mut l, &mut b, 700, 1.25);
+            paint_bubble(&mut l, &mut b, 176, 1.25);
             assert_eq!(b.hits.len(), 3);
             assert!(b.hits.iter().all(|(r, _)| r.right <= b.size.0 && r.bottom <= b.size.1), "düğme balondan taşıyor");
             let px: Vec<u8> = l.pixels().iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, (p >> 24) as u8]).collect();
             assert!(px[3] == 0 && px.chunks(4).any(|p| p[3] == 255));
             if let Ok(dir) = std::env::var("HUGINN_RESIM") {
-                let f = std::fs::File::create(format!("{dir}/balon{bird}{lang}.png")).unwrap();
+                let f = std::fs::File::create(format!("{dir}/balon{bird}{lang}{won}.png")).unwrap();
                 let mut e = png::Encoder::new(f, b.size.0 as u32, b.size.1 as u32);
                 e.set_color(png::ColorType::Rgba);
                 e.write_header().unwrap().write_image_data(&px).unwrap();
