@@ -1779,13 +1779,6 @@ impl Panel {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             let foot = 24.0 * p;
-            // Odin'in uyarısı
-            let oath = ui.painter().layout(data::oath().into(), FontId::proportional(11.0 * p), GOLD[0], inner.width() - 16.0 * p);
-            let high = oath.size().y + 7.0 * p;
-            let line = inner.bottom() - foot - high;
-            ui.painter().add(fill(Rect::from_min_size(pos2(inner.left() + 8.0 * p, line + 2.0 * p), vec2(inner.width() - 16.0 * p, p)), GOLD[2]));
-            ui.painter().galley(pos2(inner.left() + 8.0 * p, line + 5.0 * p), oath, GOLD[0]);
-            let foot = foot + high;
             let area = Rect::from_min_max(inner.min + vec2(8.0, 8.0) * p, inner.max - vec2(8.0 * p, foot));
             ui.scope_builder(UiBuilder::new().max_rect(area).id_salt("govde"), |ui| {
                 ui.set_clip_rect(area.expand(2.0 * p));
@@ -1796,7 +1789,6 @@ impl Panel {
                     self.muninn(ui, now);
                 }
             });
-            let foot = foot - high;
             let area = Rect::from_min_max(pos2(inner.left() + 8.0 * p, inner.bottom() - foot + 3.0 * p), inner.max - vec2(8.0, 3.0) * p);
             ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)), |ui| {
                 k.apply(ui);

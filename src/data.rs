@@ -465,7 +465,7 @@ pub fn muninn_text(t: &Task) -> String {
 }
 
 pub fn oath() -> &'static str {
-    tr("Görevlerini hakkıyla yap. ODİN'i hiçbir ölümlü kandıramaz.", "Do your tasks honestly. No mortal can fool ODIN.")
+    tr("Görevlerini hakkınla yap. ODİN'i hiçbir ölümlü kandıramaz.", "Do your tasks honestly. No mortal can fool ODIN.")
 }
 /// "1 saat 30 dakika"
 pub fn span(min: i64) -> String {

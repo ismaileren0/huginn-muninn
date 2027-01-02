@@ -292,6 +292,9 @@ struct Core {
     next_slow: Instant,
     slow_n: u32,
     greet_at: Instant,
+    /// Huginn'in Odin uyarısı sırada mı; her açılışta ve uykudan uyanınca söyler.
+    oath: bool,
+    last_slow: chrono::NaiveDateTime,
     quit: bool,
 }
 
@@ -428,6 +431,8 @@ impl Core {
             next_slow: now,
             slow_n: 0,
             greet_at: now + Duration::from_secs(4),
+            oath: true,
+            last_slow: data::now(),
             quit: false,
             data,
         };
@@ -536,7 +541,7 @@ impl Core {
                         t.stage = 3;
                     }
                 });
-                Some((who, data::oath().to_string()))
+                Some((0, data::oath().to_string()))
             }
             Act::Done(id) => {
                 self.save(|d| d.set_done(id, true, now));
@@ -942,6 +947,12 @@ impl Core {
     fn slow(&mut self, now: Instant) {
         self.slow_n = self.slow_n.wrapping_add(1);
         let t = data::now();
+        // Saat bir anda atladıysa bilgisayar uykudan uyanmıştır.
+        if (t - self.last_slow).num_seconds() > 120 {
+            self.oath = true;
+            self.greet_at = now + Duration::from_secs(4);
+        }
+        self.last_slow = t;
         // Zamanlayıcı tam ekranda da çalar; balon ekran boşalınca görünür.
         if self.data.timer_due(t) {
             let was = self.data.timer.clone();
@@ -1067,6 +1078,9 @@ impl Core {
                 self.caw(i);
             }
             self.say(i, data::intro(i).into(), vec![(tr("Memnun oldum", "Nice to meet you"), Act::Close)], 60, [Pose::Talk, Pose::Scroll][i]);
+        } else if now >= self.greet_at && idle < 60 && self.oath {
+            self.oath = false;
+            self.say(0, data::oath().into(), vec![], 9, Pose::Talk);
         } else if now >= self.greet_at && idle < 60 && self.data.last_greet != Some(t.date()) {
             self.save(|d| d.last_greet = Some(t.date()));
             if let Some(g) = self.data.greeting(t.date()) {
