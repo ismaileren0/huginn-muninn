@@ -98,6 +98,13 @@ def board():
         star(img, cx+sx*20, cy, 4); dot(img, cx+sx*20, cy, DARK)
         box(img, min(cx+sx*6, cx+sx*13), cy, 8, 1, LO)
     return img
+def glow(img, pad, power, r):
+    """Şeklin çevresine kendi altın renginde, basamaklı ve hafif bir ışık."""
+    img = np.pad(img, ((pad,pad),(pad,pad),(0,0))); a = img[...,3] > 0
+    g = np.maximum(N.gaussian_filter(a.astype(float), r), .8*N.gaussian_filter(a.astype(float), r/2.5))
+    h, w = a.shape; yy, xx = np.mgrid[0:h, 0:w]; side = np.minimum.reduce([yy, xx, h-1-yy, w-1-xx])
+    al = np.round(np.clip(g*power*np.clip(side/4, 0, 1), 0, 1)*14)/14*255
+    out = np.dstack([np.full((h,w), GOLD[0]), np.full((h,w), GOLD[1]), np.full((h,w), GOLD[2]), al]).astype('uint8'); out[a] = img[a]; return out
 def knob():
     """Puan çubuğunun solundaki halkalı küçük baş."""
     n = 37; img = np.zeros((n, n, 4), 'uint8'); yy, xx = np.mgrid[0:n, 0:n]; r = np.hypot(xx-18, yy-18)
@@ -110,4 +117,4 @@ def knob():
     c = np.array(pm)/np.maximum(al, .01)[...,None]; c = np.clip((c-92)*1.35+104, 0, 255)
     s = np.dstack([c, (al > .5)*255]).astype('uint8'); over(img, s, 4, 2); return img
 if __name__ == '__main__':
-    for n, f in (('odin', board()), ('odin_kucuk', knob())): Image.fromarray(f).save(OUT+n+'.png', optimize=True); print(n, f.shape)
+    for n, f in (('odin', glow(board(), 12, .5, 5)), ('odin_kucuk', glow(knob(), 5, .55, 2.6))): Image.fromarray(f).save(OUT+n+'.png', optimize=True); print(n, f.shape)

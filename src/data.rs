@@ -46,7 +46,7 @@ pub struct Task {
     pub id: u64,
     pub title: String,
     pub date: NaiveDate,
-    /// İlk söz verilen gün; kaç gündür ertelendiğini bulmak için.
+    /// İlk söz verilen gün; düzeltme ile ertelemeyi ayırır. Eski sürümler de bu alanı bekler.
     pub first_date: NaiveDate,
     pub time: Option<NaiveTime>,
     pub created: NaiveDateTime,
@@ -449,21 +449,15 @@ pub fn huginn_text(t: &Task) -> String {
         _ => format!("{} {}", tr("Yine geldim.", "Back again."), t.title),
     }
 }
-pub fn muninn_text(t: &Task, today: NaiveDate) -> String {
-    let days = (today - t.first_date).num_days();
+pub fn muninn_text(t: &Task) -> String {
     if en() {
-        let s = |n: i64| if n == 1 { "" } else { "s" };
-        return if days > 0 {
-            format!("You have put this off for {days} day{}: {}", s(days), t.title)
-        } else if t.postponed > 0 {
-            format!("You have put this off {} time{}: {}", t.postponed, s(t.postponed as i64), t.title)
+        return if t.postponed > 0 {
+            format!("You have put this off {} time{}: {}", t.postponed, if t.postponed == 1 { "" } else { "s" }, t.title)
         } else {
             format!("Huginn told you, but I think you missed it: {}", t.title)
         };
     }
-    if days > 0 {
-        format!("Bunu {days} gündür erteliyorsun: {}", t.title)
-    } else if t.postponed > 0 {
+    if t.postponed > 0 {
         format!("Bunu {} kez erteledin: {}", t.postponed, t.title)
     } else {
         format!("Huginn söyledi, duymadın galiba: {}", t.title)
@@ -760,7 +754,7 @@ mod tests {
         let id = d.add_task("rapor", at(23, 0, 0).date(), parse_time("14:00"), at(23, 9, 0));
         d.move_to(id, at(25, 0, 0).date());
         assert_eq!(d.next_alert(at(25, 14, 0)), Some((id, Who::Huginn)));
-        assert!(muninn_text(&d.tasks[0], at(25, 0, 0).date()).contains("2 gündür"));
+        assert!(muninn_text(&d.tasks[0]).contains("kez erteledin"));
     }
     #[test]
     fn ingilizce_metinler() {
@@ -771,7 +765,7 @@ mod tests {
         d.add_task("bill", at(24, 0, 0).date(), None, at(23, 8, 0));
         assert_eq!(d.greeting(today).unwrap(), "You said you would do this today: library. 1 older task is still waiting too.");
         assert_eq!(huginn_text(&d.tasks[0]), "It is 14:00. library");
-        assert_eq!(muninn_text(&d.tasks[1], today), "You have put this off for 1 day: bill");
+        assert_eq!(muninn_text(&d.tasks[1]), "Huginn told you, but I think you missed it: bill");
         assert_eq!((day_name(today), short_day(today)), ("Friday, 25 December".into(), "Fri 25 Dec".into()));
     }
     #[test]

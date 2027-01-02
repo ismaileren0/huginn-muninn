@@ -1048,7 +1048,7 @@ impl Core {
             let i = who as usize;
             let (text, secs) = match who {
                 Who::Huginn => (data::huginn_text(&task), data::NUDGE_AFTER_MIN as u64 * 60),
-                Who::Muninn => (data::muninn_text(&task, t.date()), 600),
+                Who::Muninn => (data::muninn_text(&task), 600),
             };
             // Dikkat çeksin: önce tur atar, konunca söyler.
             self.caw(i);

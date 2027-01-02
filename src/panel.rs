@@ -632,7 +632,7 @@ fn score_bar(ui: &mut Ui, p: f32, head: &TextureHandle, v: &mut u8, id: &str) ->
     let (lo, hi) = (*data::POINTS.start() as f32, *data::POINTS.end() as f32);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0 * p), Sense::hover());
     let resp = ui.interact(r, ui.id().with(id), Sense::click_and_drag());
-    let bar = Rect::from_min_max(r.min + vec2(28.0, 13.0) * p, pos2(r.right() - 2.0 * p, r.top() + 26.0 * p));
+    let bar = Rect::from_min_max(r.min + vec2(31.0, 13.0) * p, pos2(r.right() - 5.0 * p, r.top() + 26.0 * p));
     let (x0, x1) = (bar.left() + 22.0 * p, bar.right() - 16.0 * p);
     if let Some(at) = resp.interact_pointer_pos() {
         let t = ((at.x - x0) / (x1 - x0)).clamp(0.0, 1.0);
@@ -643,6 +643,9 @@ fn score_bar(ui: &mut Ui, p: f32, head: &TextureHandle, v: &mut u8, id: &str) ->
     let px = |x: f32, y: f32, w: f32, h: f32, c| fill(Rect::from_min_size(pos2(x, y), vec2(w, h) * p), c);
     // Gövde: iki parlak çizgi arasında koyu kehribar yuva
     let wide = bar.width() / p;
+    for (d, a) in [(5.0, 0.05), (4.0, 0.06), (3.0, 0.07), (2.0, 0.09), (1.0, 0.14)] {
+        paint.add(fill(bar.expand(d * p), GOLD[0].gamma_multiply(a)));
+    }
     paint.add(fill(bar, GOLD[3]));
     let now = x(*v as f32);
     let hot = resp.hovered() || resp.dragged();
@@ -678,7 +681,7 @@ fn score_bar(ui: &mut Ui, p: f32, head: &TextureHandle, v: &mut u8, id: &str) ->
     let g = paint.layout_no_wrap(format!("{}: {v}", tr("ODİN PUANI", "ODIN POINTS")), FontId::proportional(11.0 * p), GOLD[0]);
     paint.galley(pos2(bar.left() + 14.0 * p, r.top()), g, GOLD[0]);
     let size = Vec2::from(head.size().map(|n| n as f32)) * p;
-    paint.image(head.id(), Rect::from_min_size(r.min, size), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+    paint.image(head.id(), Rect::from_min_size(r.min + vec2(-2.0, -5.0) * p, size), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
     resp.widget_info(|| WidgetInfo::slider(true, *v as f64, "puan"));
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -1016,9 +1019,6 @@ impl Panel {
     fn task_row(&mut self, ui: &mut Ui, k: Kit, list: i64, t: &Task, now: NaiveDateTime) {
         let done = t.done.is_some();
         let today = now.date();
-        let days = if done { 0 } else { (today - t.first_date).num_days() };
-        // Küçük pencerede saat, gecikme ve eylemler tek satıra sığmaz.
-        let tight = self.view != View::Main && !done && days > 0 && t.due().is_some();
         let links = |me: &mut Self, ui: &mut Ui| {
             ui.spacing_mut().item_spacing.x = 5.0 * k.p;
             if k.link(ui, tr("Sil", "Delete")).clicked() {
@@ -1072,17 +1072,9 @@ impl Panel {
                                 ui.painter().add(bitmap(r.min + vec2(0.0, 2.0) * k.p, &ICON_CLOCK, c, k.p));
                                 ui.label(RichText::new(data::clock(d.time())).color(c));
                             }
-                            if days > 0 {
-                                ui.label(k.dim(if en() { format!("{days} day{} late", if days == 1 { "" } else { "s" }) } else { format!("{days} gündür") }));
-                            }
                         }
-                        if !tight {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| links(me, ui));
-                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| links(me, ui));
                     });
-                    if tight {
-                        ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| links(me, ui)));
-                    }
                 });
             });
         });
@@ -1433,9 +1425,10 @@ impl Panel {
         let name = paint.layout_no_wrap(TITLES[i].into(), font(2.0), ink);
         let rows: Vec<_> = lines.iter().map(|l| paint.layout_no_wrap(l.clone(), font(1.0), soft)).collect();
         let tw = rows.iter().map(|g| g.size().x).fold(name.size().x, f32::max);
-        // Ana pencerede ortayı Odin'in tablosu kaplar.
-        let x = if self.view == View::Main && i == 1 { 81.0 } else { 8.0 };
-        let plate = Rect::from_min_size(r.min + vec2(x, 10.0) * p, vec2((tw / p).ceil() + 14.0 + 2.0 * i as f32, 29.0 + 4.0 * i as f32 + 12.0 * lines.len() as f32) * p);
+        let wide = (tw / p).ceil() + 14.0 + 2.0 * i as f32;
+        // Ana pencerede kuşlar ortadaki Odin'e bakar; tabelalar arkalarında, dış kenarlarda.
+        let x = if self.view == View::Main && i == 1 { w as f32 - 8.0 - wide } else { 8.0 };
+        let plate = Rect::from_min_size(r.min + vec2(x, 10.0) * p, vec2(wide, 29.0 + 4.0 * i as f32 + 12.0 * lines.len() as f32) * p);
         for x in [plate.left() + 9.0 * p, plate.right() - 10.0 * p] {
             for n in 0..12 {
                 let c = if i == 0 { [hex(0x7f9aa3), hex(0x34505c)][n % 2] } else { [hex(0xc9a25a), hex(0x8a6a3a)][n / 2 % 2] };
@@ -1598,12 +1591,14 @@ impl Panel {
     /// İki kuşun arasında, omuzlarında kuzgunlarla Odin ve puanı. Tepesi çerçeveden taşar.
     fn odin_board(&self, ui: &mut Ui, top: Pos2) {
         let p = self.p;
+        // Görselin çevresinde ışığa ayrılan pay
+        const LIGHT: f32 = 12.0;
         let [w, h] = self.odin[0].size();
-        let size = vec2(w as f32, h as f32) * p;
+        let size = (vec2(w as f32, h as f32) - Vec2::splat(2.0 * LIGHT)) * p;
         let scene = self.scenes[0].size()[1] as f32 / 4.0;
         let r = Rect::from_min_size(pos2(top.x - size.x / 2.0, top.y + (scene + 2.0) * p - size.y), size);
         let paint = ui.painter();
-        paint.image(self.odin[0].id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+        paint.image(self.odin[0].id(), r.expand(LIGHT * p), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
         let text = |s: String, k: f32, c| paint.layout_no_wrap(s, FontId::proportional(11.0 * k * p), c);
         let snap = |x: f32| r.left() + ((x - r.left()) / p).round() * p;
         // Tablonun üstündeki ad levhası
@@ -1613,9 +1608,15 @@ impl Panel {
         paint.add(slab(plate, [GOLD[3], GOLD[0], GOLD[2]], BLACK, p));
         paint.galley(pos2(snap(r.center().x - g.size().x / 2.0), plate.top() + 2.0 * p), g, GOLD[0]);
         let s = format!("{:05}", self.data.score);
-        let (g, back) = (text(s.clone(), 2.0, GOLD[0]), text(s, 2.0, BLACK));
+        let g = text(s.clone(), 2.0, GOLD[0]);
         let at = pos2(snap(r.center().x - g.size().x / 2.0), r.bottom() - 25.0 * p);
-        paint.galley(at + vec2(p, p), back, BLACK);
+        // Rakamların çevresindeki ışık
+        for (d, a) in [(2.0, 0.05), (1.0, 0.11)] {
+            let c = GOLD[0].gamma_multiply(a);
+            for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                paint.galley(at + vec2(x, y) * d * p, text(s.clone(), 2.0, c), c);
+            }
+        }
         paint.galley(at, g, GOLD[0]);
         let board = Rect::from_min_max(pos2(r.left() + 10.0 * p, plate.top()), r.max - vec2(10.0 * p, 0.0));
         ui.interact(board, Id::new("odin"), Sense::hover()).on_hover_text(tr(

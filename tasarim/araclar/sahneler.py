@@ -62,7 +62,7 @@ def night(w,h,f,bird,bx,by):
     for x in range(5,w,31): rect(img,x,g+4,3,1,'2b4552'); rect(img,x+14,g+7,2,1,'152733')
     return img
 
-def archive(w,h,f,bird,bx,by):
+def archive(w,h,f,bird,bx,by,cx=None):
     img = np.zeros((h,w,3),'uint8'); yy,xx = np.mgrid[0:h,0:w]
     img[:] = hx('140c1a'); r = random.Random(11)
     books = ['5b2f4c','43305f','6a4a2e','2f3557','7a3b3b','4d3f66','35505a','8a6a3a']
@@ -79,7 +79,7 @@ def archive(w,h,f,bird,bx,by):
             x += bw
         rect(img,0,y+sh-3,w,1,'7a5238'); rect(img,0,y+sh-2,w,2,'3f2822'); y += sh
     # mum ışığı: yakını sıcak, uzağı mor karanlık
-    cx,cy = int(w*.42),h-10-22; fl = [0,1.5,-1,.7][f]
+    cx,cy = cx or int(w*.42),h-10-22; fl = [0,1.5,-1,.7][f]
     d = np.hypot(xx-cx,(yy-cy)*1.1)/(w*.62+fl*2); v = np.clip(1.12-d,.0,1); q = np.floor(v*5+np.tile(BAYER,(h//4+1,w//4+1))[:h,:w])/5
     k = np.clip(q,.24,1)[...,None]; img[:] = np.clip(img*k*np.array([1.18,1.0,.92])+(1-k)*np.array([16,8,30]),0,255)
     g = h-10
@@ -113,8 +113,8 @@ if __name__ == '__main__':
     H, M = hero(215,45,695,465), hero(845,45,1330,465)
     print(H.shape, M.shape)
     save('h_buyuk',[night(275,96,f,H,275-H.shape[1]-74,6) for f in range(FR)])
-    save('m_buyuk',[archive(275,96,f,M,275-M.shape[1]-6,6) for f in range(FR)])
-    h, m = sprite(0,0), sprite(1,13)[:, ::-1]
+    save('m_buyuk',[archive(275,96,f,M,74,6,cx=222) for f in range(FR)])
+    h, m = sprite(0,0), sprite(1,13)
     save('h_kucuk',[night(232,74,f,h,232-h.shape[1]-26,None) for f in range(FR)])
     save('m_kucuk',[archive(232,74,f,m,232-m.shape[1]-26,None) for f in range(FR)])
     Image.fromarray(tile(48,'101a24','0b131b','152330','tas')).save(OUT+'h_doku.png')
